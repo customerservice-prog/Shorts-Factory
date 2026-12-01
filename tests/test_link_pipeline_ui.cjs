@@ -10,7 +10,7 @@ function element() {
   const classes = new Set();
   return {
     value: "", checked: false, disabled: false, hidden: false, open: true,
-    textContent: "", innerHTML: "", dataset: {}, style: {}, attributes: {}, children: [],
+    textContent: "", innerHTML: "", dataset: {}, style: {}, attributes: {}, children: [], listeners: {},
     classList: {
       add: (...names) => names.forEach(name => classes.add(name)),
       remove: (...names) => names.forEach(name => classes.delete(name)),
@@ -27,7 +27,8 @@ function element() {
     querySelectorAll() { return []; }, querySelector() { return null; },
     appendChild(child) { child.parentElement = this; this.children.push(child); },
     replaceChildren(...children) { this.children = children; },
-    pause() {}, focus() {}, scrollIntoView() {}, addEventListener() {}
+    pause() {}, focus() {}, scrollIntoView() {},
+    addEventListener(type, callback) { this.listeners[type] = callback; }
   };
 }
 
@@ -52,7 +53,10 @@ function harness() {
       parseBrandLinks, setBrandSourceMode, brandSettingsSnapshot, brandForm,
       validateBrandSettings, updateBrandBatchButton, submitBrandLinks,
       cancelLinkProcessing, isJobActive, historyMarkup, renderProgress, showPage, openConverter,
+      cleanupOutcome, renderCleanupOutcome, selectedCleanupMode, updateCleanupModeDescription,
+      allowedCleanupBox, clock, setupCleanupEditor,
       setApi(value) { api = value; },
+      setUploader(value) { withVideoUpload = value; },
       setState(value) {
         if (value.files) brandBatchFiles = value.files;
         if (value.regions) cleanupRegions = value.regions;
@@ -69,7 +73,7 @@ function harness() {
   const values = {
     brandOnlyProfile: "bajo-mundo", brandOnlyPosition: "top_right",
     brandLogoSize: "30", brandLogoOpacity: "100", brandSubtitleMode: "auto",
-    brandSubtitleStyle: "show", brandCropTop: "0", brandCropBottom: "0",
+    brandSubtitleStyle: "show", brandCropTop: "0", brandCropBottom: "0", cleanupMode: "deep",
     brandOnlyRights: "owned", brandOnlyAudio: "owned", brandOnlyOriginality: "original",
     brandPerformancePermission: "written", brandReleaseReference: "Example permission",
     brandLinks: "https://www.youtube.com/watch?v=abcdefghijk"
@@ -115,6 +119,7 @@ function job(id = "link-job") {
     assert.equal(form.logo_size, "35");
     assert.equal(form.subtitle_mode, "auto");
     assert.equal(form.auto_cleanup, "true");
+    assert.equal(form.cleanup_mode, "deep", "New videos use expanded cleanup by default");
     assert.equal(form.follow_banner, "true");
     assert.equal(form.rights_acknowledged, "true");
     get("brandLogoSize").value = "15";
@@ -123,10 +128,98 @@ function job(id = "link-job") {
     assert.equal(existingText.subtitle_mode, "none");
     assert.equal(existingText.follow_banner, "false");
     assert.equal(existingText.auto_cleanup, "false");
+    get("cleanupMode").value = "standard";
+    const standard = api.brandSettingsSnapshot();
+    assert.equal(standard.cleanupMode, "standard");
+    get("cleanupMode").value = "deep";
+    assert.equal(asObject(api.brandForm(standard, false)).cleanup_mode, "standard",
+      "A queued video's cleanup mode must not change with subsequent selections");
     api.setBrandSourceMode("file");
     assert.equal(api.state().brandBatchFiles.length, 1, "Switching source must preserve uploads");
     assert.equal(api.brandSettingsSnapshot().cleanupRegions.length, 1, "Upload cleanup boxes remain available");
     assert.equal(get("brandOnlyProfile").value, "saved-custom-logo", "One shared logo selection survives navigation");
+  }
+  {
+    const {api, get} = harness();
+    get("brandSubtitleMode").value = "existing";
+    api.updateCleanupModeDescription();
+    assert.equal(get("autoCleanup").disabled, true);
+    assert.equal(get("cleanupMode").disabled, true);
+    assert.match(get("cleanupModeDescription").textContent, /Automatic cleanup, new captions, and the follow banner are skipped/);
+    assert.equal(get("autoCleanup").checked, true, "Keep-text mode preserves the previous automatic-cleanup preference");
+    get("brandSubtitleMode").value = "auto";
+    api.updateCleanupModeDescription();
+    assert.equal(get("autoCleanup").disabled, false);
+    assert.equal(get("cleanupMode").disabled, false);
+    get("autoCleanup").checked = false;
+    api.updateCleanupModeDescription();
+    assert.equal(get("cleanupMode").disabled, true);
+    assert.match(get("cleanupModeDescription").textContent, /manually selected areas will still be repaired/);
+    api.setBrandSourceMode("file");
+    assert.equal(get("brandBatchSubmit").textContent, "Brand full videos ↗", "The empty upload label must not repeat 'full'");
+    assert.equal(api.clock(3600), "1:00:00");
+  }
+  {
+    const {api, get} = harness();
+    assert.equal(api.allowedCleanupBox({x: 2, y: 50, w: 96, h: 20}), true,
+      "Wide old banners must be accepted within the renderer's limits");
+    assert.equal(api.allowedCleanupBox({x: 1, y: 50, w: 97, h: 20}), false);
+    assert.equal(api.allowedCleanupBox({x: 0, y: 0, w: 10, h: 41}), false);
+    assert.equal(api.allowedCleanupBox({x: 0, y: 0, w: 1, h: 10}), false);
+    const completed = {...job(), status: "completed", cleanup_mode: "deep", auto_cleanup: true,
+      cleanup_regions_applied: [{x: 2}, {x: 5}],
+      source_scan: {mode: "deep", sampled_frames: 24, review_candidates: [{x: 10}]}};
+    api.renderCleanupOutcome(completed);
+    assert.equal(get("cleanupOutcome").classList.contains("hidden"), false);
+    assert.equal(get("cleanupOutcomeTitle").textContent, "Deep cleanup applied");
+    assert.match(get("cleanupOutcomeSummary").textContent, /24 frames sampled across the video/);
+    assert.match(get("cleanupOutcomeSummary").textContent, /2 areas repaired before branding/);
+    assert.match(get("cleanupOutcomeSummary").textContent, /1 uncertain area flagged for review/);
+    assert.match(get("cleanupOutcomeNote").textContent, /blur or graphics that remain/);
+    const partial = api.cleanupOutcome({...completed, source_scan: {
+      mode: "deep", sampled_frames: 10, planned_samples: 48, scan_budget_exhausted: true}});
+    assert.match(partial.title, /limited scan/);
+    assert.match(partial.summary, /10 of 48 planned frames sampled/);
+    assert.match(partial.note, /reached its time limit/);
+    const older = api.cleanupOutcome({...completed, source_scan: {cleanup_mode: "standard", sample_count: 3}});
+    assert.equal(older.title, "Standard cleanup applied");
+    assert.match(older.summary, /3 frames sampled/);
+    const preserved = api.cleanupOutcome({...completed, keep_existing_text: true});
+    assert.equal(preserved.title, "Existing text preserved");
+    assert.match(preserved.summary, /Automatic cleanup, new captions, and the follow banner were skipped/);
+    const unavailable = api.cleanupOutcome({...job(), source_scan: {error: "scan_unavailable"}});
+    assert.equal(unavailable.title, "Cleanup scan needs review");
+    assert.match(unavailable.note, /Old graphics may remain/);
+    assert.equal(api.cleanupOutcome({...job(), auto_cleanup: false}).title, "Automatic cleanup was off");
+    assert.equal(api.cleanupOutcome(job()), null, "Legacy jobs without cleanup metadata must not invent scan results");
+    assert.equal(api.cleanupOutcome({...completed, mode: "shorts"}), null);
+    api.renderCleanupOutcome({...completed, mode: "shorts"});
+    assert.equal(get("cleanupOutcome").classList.contains("hidden"), true);
+  }
+  {
+    const {api, get} = harness();
+    api.setState({files: [{name: "source.mp4"}]});
+    get("brandLogoAlreadyEmbedded").checked = true;
+    get("brandOnlyPosition").value = "bottom_left";
+    get("brandLogoSize").value = "25";
+    get("brandCropTop").value = "10";
+    get("brandCropBottom").value = "15";
+    api.setUploader(async (_form, _file, submit) => submit());
+    let sent;
+    api.setApi(async (path, options) => {
+      assert.equal(path, "/api/cleanup/suggest");
+      sent = asObject(options.body);
+      return response({regions: [], review_candidates: [], sampled_frames: 8});
+    });
+    api.setupCleanupEditor();
+    await get("cleanupSuggest").listeners.click();
+    assert.equal(sent.cleanup_mode, "deep");
+    assert.equal(sent.logo_already_embedded, "true", "Suggested boxes must respect the existing-logo exemption before becoming manual selections");
+    assert.equal(sent.brand_id, "bajo-mundo");
+    assert.equal(sent.logo_position, "bottom_left");
+    assert.equal(sent.logo_size, "25");
+    assert.equal(sent.crop_top, "10");
+    assert.equal(sent.crop_bottom, "15");
   }
   {
     const {api, get} = harness();
@@ -164,6 +257,7 @@ function job(id = "link-job") {
     assert.equal(form.subtitle_mode, "auto");
     assert.equal(form.follow_banner, "true");
     assert.equal(form.auto_cleanup, "true");
+    assert.equal(form.cleanup_mode, "deep");
     assert.deepEqual(calls.map(call => call.path), ["/api/brand-links", "/api/jobs"],
       "Automatic flow must never request an intermediate converter download");
     assert.equal(api.state().selectedJobId, "first");
@@ -213,5 +307,5 @@ function job(id = "link-job") {
     await api.openConverter();
     assert.equal(get("converterFrame").getAttribute("src"), null);
   }
-  console.log("Link pipeline UI passed: source validation, shared settings, final-only job handoff, errors, cancellation and navigation.");
+  console.log("Link pipeline UI passed: source validation, shared cleanup settings, honest scan results, hour duration, final-only job handoff, errors, cancellation and navigation.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

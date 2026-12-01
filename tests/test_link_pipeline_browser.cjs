@@ -21,7 +21,10 @@ const poster = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="700"
 function body(req) { return new Promise(resolve => { const chunks=[];req.on('data',c=>chunks.push(c));req.on('end',()=>resolve(Buffer.concat(chunks).toString())); }); }
 function fields(raw) { const data={};for(const m of raw.matchAll(/name="([^"]+)"\r\n\r\n([\s\S]*?)\r\n--/g)) data[m[1]]=m[2];return data; }
 function freshJob() { counter++;return {id:'link'+counter,source_type:'link',source_provider:'facebook',mode:'brand_only',status:'downloading',stage:'converting',progress:12,filename:'Concert performance '+counter,created_at:Date.now()/1000,updated_at:Date.now()/1000,clips:[],clip_count:1,clip_length:18,zip_file:null,source_available:true,note:'Converting the full source video…'}; }
-function doneJob(job) { Object.assign(job,{status:'completed',stage:'completed',progress:100,note:'Your branded MP4 is ready.',updated_at:Date.now()/1000,available_exports:1,clips:[{file:'final-branded.mp4',title:'Bajo Mundo full video',start:0,length:18,captions:true,available:true,technical:{verified:true,width:1080,height:1920,audio:true,duration:18}}]}); }
+function doneJob(job) { Object.assign(job,{status:'completed',stage:'completed',progress:100,note:'Your branded MP4 is ready.',updated_at:Date.now()/1000,available_exports:1,
+  auto_cleanup:true,cleanup_mode:'deep',source_scan:{mode:'deep',sampled_frames:36,planned_samples:48,scan_budget_exhausted:true,review_candidates:[{x:10,y:10,w:5,h:5}]},
+  cleanup_regions_applied:[{x:2,y:3,w:30,h:10},{x:8,y:85,w:70,h:8}],
+  clips:[{file:'final-branded.mp4',title:'Bajo Mundo full video',start:0,length:3600,captions:true,available:true,technical:{verified:true,width:1080,height:1920,audio:true,duration:3600}}]}); }
 
 const server = http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://localhost');
@@ -75,6 +78,8 @@ async function overflow(page,label) {
     await uniqueIds(page);
     assert.equal(await page.locator('#brandWorkspace').evaluate(e=>e.parentElement.id),'converterPipelineMount');
     assert.equal(await page.locator('#brandSettings').evaluate(e=>e.open),false);
+    assert.equal(await page.locator('#cleanupMode').inputValue(),'deep');
+    assert.match(await page.locator('#brandLinkHint').textContent(),/One-hour recordings supported/);
     assert.equal(await page.locator('#converterFrame').getAttribute('src'),null);
     assert.equal(await page.locator('#accessPassword').inputValue(),'');
     assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
@@ -82,6 +87,16 @@ async function overflow(page,label) {
     await page.locator('#cleanupAuthorized').check();
     await page.locator('#brandRightsAcknowledged').check();
     await page.locator('#brandSettings>summary').click();
+    await page.locator('#cleanupMode').selectOption('standard');
+    assert.match(await page.locator('#brandSettingsSummary').textContent(),/Standard cleanup/);
+    await page.locator('#cleanupMode').selectOption('deep');
+    await page.locator('#brandSubtitleMode').selectOption('existing');
+    assert.equal(await page.locator('#cleanupMode').isDisabled(),true);
+    assert.equal(await page.locator('#autoCleanup').isDisabled(),true);
+    assert.match(await page.locator('#cleanupModeDescription').textContent(),/Automatic cleanup, new captions, and the follow banner are skipped/);
+    await page.locator('#brandSubtitleMode').selectOption('auto');
+    assert.equal(await page.locator('#cleanupMode').isEnabled(),true);
+    assert.equal(await page.locator('#autoCleanup').isChecked(),true);
     await page.locator('#brandOnlyProfile').selectOption('custom-logo');
     await page.locator('#brandLogoSize').evaluate(e=>{e.value='35';e.dispatchEvent(new Event('input',{bubbles:true}))});
     await page.locator('#brandSettings>summary').click();
@@ -98,6 +113,7 @@ async function overflow(page,label) {
     assert.equal(submissions[0].logo_size,'35');
     for(const key of ['auto_cleanup','follow_banner'])assert.equal(submissions[0][key],'true');
     assert.equal(submissions[0].subtitle_mode,'auto');
+    assert.equal(submissions[0].cleanup_mode,'deep');
     assert.equal(await page.locator('#pipelineCancel').isVisible(),true);
     await page.screenshot({path:path.join(out,'desktop-progress.png'),fullPage:true});
     doneJob(records[0]);
@@ -105,6 +121,12 @@ async function overflow(page,label) {
     assert.equal(await page.locator('#activePanel').isVisible(),false);
     assert.match(await page.locator('#downloadAll').textContent(),/Download full MP4/);
     assert.equal(await page.locator('#downloadAll').isEnabled(),true);
+    assert.equal(await page.locator('#stageDuration').textContent(),'1:00:00');
+    await visible(page,'cleanupOutcome');
+    assert.match(await page.locator('#cleanupOutcomeTitle').textContent(),/Deep cleanup · limited scan/);
+    assert.match(await page.locator('#cleanupOutcomeSummary').textContent(),/36 of 48 planned frames sampled/);
+    assert.match(await page.locator('#cleanupOutcomeSummary').textContent(),/2 areas repaired before branding/);
+    assert.match(await page.locator('#cleanupOutcomeSummary').textContent(),/1 uncertain area flagged for review/);
     await overflow(page,'desktop-results');
     await page.screenshot({path:path.join(out,'desktop-results.png'),fullPage:true});
     await page.locator('#navLibrary').click();
@@ -121,6 +143,8 @@ async function overflow(page,label) {
     assert.equal(await page.locator('#brandOnlyProfile').inputValue(),'custom-logo');
     assert.equal(await page.locator('#brandLogoSize').inputValue(),'35');
     assert.match(await page.locator('#brandVideoLimit').textContent(),/8 GB/);
+    assert.match(await page.locator('#brandVideoLimit').textContent(),/available processing space\. One-hour recordings supported/);
+    assert.equal(await page.locator('#brandBatchSubmit').textContent(),'Brand full videos ↗');
     await page.locator('#navConvert').click();
     await visible(page,'brandLinks');
     await page.locator('#brandLinks').fill('https://youtu.be/abcdefghijk');
@@ -142,6 +166,7 @@ async function overflow(page,label) {
       await page.screenshot({path:path.join(out,'mobile-'+width+'-form.png'),fullPage:true});
       await page.locator('#brandSettings>summary').click();
       await overflow(page,'mobile-'+width+'-settings');
+      await page.screenshot({path:path.join(out,'mobile-'+width+'-settings.png'),fullPage:true});
       await page.locator('#brandSettings>summary').click();
       await page.locator('#navLibrary').click();
       await page.locator('#libraryList [data-view="link1"]').click();
@@ -159,6 +184,6 @@ async function overflow(page,label) {
     assert.equal(requests.some(r=>r.url.includes(password)),false);
     assert.deepEqual(errors,[]);
     fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({result:'PASS',submissions:submissions.length,browser:browser.version(),screenshots:fs.readdirSync(out).filter(x=>x.endsWith('.png')),errors},null,2));
-    console.log('PASS: local desktop/mobile link flow, progress, final results, shared controls, cancellation, errors, and collapsed standalone converter.');
+    console.log('PASS: local desktop/mobile link flow, Deep cleanup and exemptions, actual scan results, hour duration, shared controls, cancellation, errors, and collapsed standalone converter.');
   } finally { await browser.close();server.close(); }
 })().catch(error=>{console.error(error);server.close();process.exitCode=1});

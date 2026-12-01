@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from overlay_cleanup import normalize_masks, delogo_filters, suggest_text_masks
+from overlay_cleanup import MAX_MASKS, normalize_masks, delogo_filters, suggest_text_masks
 from brand_only import brand_full_video, probe_media
 
 
@@ -13,13 +13,13 @@ class CleanupShapeTests(unittest.TestCase):
     def test_reject_missing_or_large_graphics(self):
         self.assertEqual(normalize_masks("[]"), [])
         with self.assertRaises(ValueError):
-            normalize_masks([{"x":5,"y":5,"w":90,"h":20}])
+            normalize_masks([{"x":1,"y":5,"w":98,"h":20}])
         with self.assertRaises(ValueError):
             normalize_masks([{"x":98,"y":15,"w":10,"h":10}])
         with self.assertRaises(ValueError):
             normalize_masks([{"x":2,"y":3,"w":float("nan"),"h":3}])
         with self.assertRaises(ValueError):
-            normalize_masks([{"x":2,"y":3,"w":10,"h":7}]*7)
+            normalize_masks([{"x":2,"y":3,"w":10,"h":7}]*(MAX_MASKS + 1))
 
     def test_percentage_maps_to_original_pixels(self):
         mapped=delogo_filters([{"x":10,"y":10,"w":20,"h":10}],320,600)

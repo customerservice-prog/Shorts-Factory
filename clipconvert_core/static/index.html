@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=optional">
   <link rel="stylesheet" href="/assets/site.css?v=20261130-confirmed-save">
-  <script defer src="/assets/main.js?v=20261130-facebook-recovery"></script>
+  <script defer src="/assets/main.js?v=20261201-hour-support"></script>
 </head>
 <body class="premium-ui">
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div><div class="ambient ambient-c" aria-hidden="true"></div>
@@ -77,6 +77,7 @@
                   <span>Maximum 100 MB · File stays private and is deleted automatically</span>
                 </label>
                 <input id="uploadInput" type="file" accept="video/*,audio/*,.m4a,.flac,.mkv,.aac" class="visually-hidden">
+                <p class="source-hint">For videos over 100 MB, including hour-long recordings, <a id="studioUploadLink" href="../#brandQuick" target="_top">open the full-video uploader in Shorts Factory</a>.</p>
               </div>
               <div class="format-row"><div><div class="field-label">Output format</div><div class="format-buttons" role="group" aria-label="Output format"><button class="format-option selected" type="button" data-format="mp3" aria-pressed="true"><span class="format-symbol">♫</span> MP3 <span class="option-caption">Audio</span></button><button class="format-option" type="button" data-format="mp4" aria-pressed="false"><span class="format-symbol">▣</span> MP4 <span class="option-caption">Video</span></button></div></div><div class="quality-wrap"><label for="quality" class="field-label">Quality</label><select id="quality" name="quality"><option value="0" selected>★ Best available (Auto)</option><option value="320">320 kbps</option><option value="192">192 kbps</option><option value="128">128 kbps</option></select></div></div>
               <label class="permission-check"><input type="checkbox" id="rightsCheck"><span>I own this content or have permission to download it.</span></label>

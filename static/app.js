@@ -606,6 +606,48 @@
     return (job?.clips || []).filter(clipAvailable).length;
   }
 
+  function cleanupOutcome(job) {
+    if (!job || job.mode !== "brand_only") return null;
+    const scan = job.source_scan || {};
+    const applied = Array.isArray(job.cleanup_regions_applied) ? job.cleanup_regions_applied.length :
+      Number(job.clips?.[0]?.technical?.cleanup_region_count) || 0;
+    const reviewed = Array.isArray(scan.review_candidates) ? scan.review_candidates.length : 0;
+    const rawSamples = Number(scan.sampled_frames ?? scan.sample_count);
+    const samples = Number.isInteger(rawSamples) && rawSamples > 0 ? rawSamples : 0;
+    const mode = scan.mode || scan.cleanup_mode || job.cleanup_mode;
+    const label = mode === "deep" ? "Deep cleanup" : mode === "standard" ? "Standard cleanup" : "Cleanup";
+    const facts = [];
+    const plannedSamples = Number(scan.planned_samples);
+    if (samples) facts.push(scan.scan_budget_exhausted && Number.isInteger(plannedSamples) && plannedSamples > samples ?
+      samples + " of " + plannedSamples + " planned frames sampled." : samples + " frames sampled across the video.");
+    if (applied) facts.push(applied + (applied === 1 ? " area repaired before branding." : " areas repaired before branding."));
+    if (reviewed) facts.push(reviewed + (reviewed === 1 ? " uncertain area flagged for review." : " uncertain areas flagged for review."));
+    if (job.keep_existing_text) {
+      return {title: "Existing text preserved", summary: "Automatic cleanup, new captions, and the follow banner were skipped." +
+        (applied ? " " + applied + " manually selected area(s) were repaired." : ""),
+        note: "Your existing-text choice remains in effect for this video."};
+    }
+    if (scan.error) return {title: "Cleanup scan needs review", summary: facts.join(" ") || "The automatic scan did not finish.",
+      note: "Old graphics may remain. Review the finished video before publishing."};
+    if (!samples && !applied && !reviewed && !Object.keys(scan).length) {
+      if (job.auto_cleanup === false) return {title: "Automatic cleanup was off", summary: "No automatic graphic repairs were requested.", note: "The source may still contain its original graphics."};
+      return null;
+    }
+    return {title: scan.scan_budget_exhausted ? label + " · limited scan" : applied ? label + " applied" : label + " scan completed",
+      summary: facts.join(" ") || "No automatic repairs were reported.",
+      note: scan.scan_budget_exhausted ? "The scan reached its time limit. Review the full video for graphics that remain." :
+        applied ? "Review repaired areas for blur or graphics that remain." : "A scan does not confirm that every old graphic was removed."};
+  }
+
+  function renderCleanupOutcome(job) {
+    const outcome = cleanupOutcome(job);
+    $("cleanupOutcome").classList.toggle("hidden", !outcome);
+    if (!outcome) return;
+    $("cleanupOutcomeTitle").textContent = outcome.title;
+    $("cleanupOutcomeSummary").textContent = outcome.summary;
+    $("cleanupOutcomeNote").textContent = outcome.note;
+  }
+
   function renderProgress(job) {
     const panel = $("activePanel");
     if (!job || job.status === "completed") {
@@ -719,6 +761,7 @@
       $("results").classList.add("hidden");
       return;
     }
+    renderCleanupOutcome(job);
     showingNewProject = false;
     const fingerprint = job.id + "/" + job.source_available + "/" +
       (job.clips || []).map(c => c.file + "/" + clipAvailable(c)).join("|");
@@ -1203,7 +1246,7 @@
   function allowedCleanupBox(box) {
     return [box.x,box.y,box.w,box.h].every(Number.isFinite) &&
       box.x >= 0 && box.y >= 0 && box.w >= 2 && box.h >= 2 &&
-      box.w <= 65 && box.h <= 40 &&
+      box.w <= 96 && box.h <= 40 &&
       box.x + box.w <= 100.001 && box.y + box.h <= 100.001;
   }
   function renderCleanupBoxes() {
@@ -1216,7 +1259,7 @@
       item.style.width=box.w+"%"; item.style.height=box.h+"%";
       const caption=document.createElement("span");
       caption.textContent = (suggested?
-        (box.kind === "possible_logo" ? "Possible logo " : "Text ") : "Remove ") + (index+1);
+        (box.kind === "possible_logo" ? "Possible graphic " : box.kind === "text" ? "Text " : "Detected area ") : "Remove ") + (index+1);
       item.appendChild(caption);
       if (!suggested) {
         const remove=document.createElement("button");
@@ -1280,6 +1323,7 @@
       form.append("frame", image, "current-frame.jpg");
       form.append("cleanup_regions", JSON.stringify(cleanupRegions));
       form.append("cleanup_authorized", $("cleanupAuthorized").checked ? "true" : "false");
+      form.append("cleanup_mode", selectedCleanupMode());
       form.append("brand_id", $("brandOnlyProfile").value);
       form.append("logo_position", $("brandOnlyPosition").value);
       form.append("logo_size", $("brandLogoSize").value);
@@ -1299,8 +1343,8 @@
       $("cleanupProcessedResult").classList.remove("hidden");
       const areas = Number(response.headers.get("X-Cleanup-Applied") || 0);
       $("cleanupPreviewNotice").textContent = areas ?
-        "Processed comparison ready: " + areas + " selected area(s) interpolated and channel logo applied. Zoom in on the AFTER image for smearing or leftover graphics. Repeat at different timestamps." :
-        "Processed comparison ready, but NO OLD GRAPHICS WERE REMOVED because no cleanup boxes were selected. The new logo alone cannot remove Buho TV.";
+        "Processed comparison ready: " + areas + " selected area(s) repaired and branding settings applied. Check the AFTER image for blur or leftover graphics. Repeat at different timestamps." :
+        "No manual areas were selected for this frame. Automatic cleanup scans the video during export when enabled.";
       $("cleanupProcessedResult").scrollIntoView({behavior:"smooth",block:"nearest"});
     } catch (error) {
       if (revision === cleanupRenderRevision)
@@ -1368,7 +1412,7 @@
     }
     layer.addEventListener("pointerdown",event=>{
       if(event.target.closest("button") || !brandBatchFiles.length ||
-         cleanupRegions.length>=6) return;
+         cleanupRegions.length>=12) return;
       event.preventDefault();video.pause();
       const start=loc(event);
       cleanupSuggestions=[];
@@ -1403,7 +1447,7 @@
         invalidateCleanupPreview("Cleanup region changed. Press Preview actual cleaned frame to see the new result.");
         cleanupInfo("Area marked for cleanup. Review its placement throughout the video before generating.");
       } else {
-        cleanupInfo("Draw a rectangle at least 2% wide and tall, max 65% width/40% height. Large masks can damage the scene.");
+        cleanupInfo("Use up to 12 areas, each at least 2% wide and tall, at most 96% wide and 40% tall. Combined areas can cover up to 30% of the picture.");
       }
       renderCleanupBoxes();
     }
@@ -1412,43 +1456,56 @@
       cleanupDrag=null;renderCleanupBoxes();
     });
     $("cleanupClear").addEventListener("click",()=>{
-      invalidateCleanupPreview("No boxes selected. No source graphics will be removed.");
+      invalidateCleanupPreview("Manual boxes cleared. Automatic cleanup is controlled separately for the full export.");
       cleanupRegions=[];cleanupSuggestions=[];
       $("cleanupApplySuggestions").classList.add("hidden");
-      renderCleanupBoxes();cleanupInfo("All removal areas cleared. Your source footage is unchanged.");
+      renderCleanupBoxes();cleanupInfo($("autoCleanup").checked && $("brandSubtitleMode").value !== "existing" ?
+        "Manual areas cleared. Automatic cleanup will still scan the full video during export." :
+        "Manual areas cleared. Automatic cleanup is off for this video.");
     });
     $("cleanupSuggest").addEventListener("click",async ()=>{
       const file=brandBatchFiles[0];
       if (!file) return toast("Select a video first.");
       const button=$("cleanupSuggest");
       button.disabled=true;
-      cleanupInfo("Analyzing a few frames for persistent on-screen text. This may miss logos; all suggested removals require your approval.");
+      const mode = selectedCleanupMode();
+      cleanupInfo(mode === "deep" ? "Sampling across the full video for old text and persistent graphics…" :
+        "Checking a few frames for persistent on-screen text…");
       try{
         const data = new FormData();
+        data.append("cleanup_mode", mode);
+        data.append("logo_already_embedded", String($("brandLogoAlreadyEmbedded").checked));
+        data.append("brand_id", $("brandOnlyProfile").value);
+        data.append("logo_position", $("brandOnlyPosition").value);
+        data.append("logo_size", $("brandLogoSize").value);
+        data.append("crop_top", $("brandCropTop").value);
+        data.append("crop_bottom", $("brandCropBottom").value);
         const result = await (await withVideoUpload(data, file,
           () => api("/api/cleanup/suggest", {method: "POST", body: data}),
-          percent => cleanupInfo(percent === 100 ? "Analyzing on-screen text…" : "Uploading · " + percent + "%")
+          percent => cleanupInfo(percent === 100 ? "Scanning for old graphics…" : "Uploading · " + percent + "%")
         )).json();
-        const textMasks=(result.regions||[]).filter(allowedCleanupBox)
-          .map(box=>({...box,kind:"text"}));
+        const detectedMasks=(result.regions||[]).filter(allowedCleanupBox)
+          .map(box=>({...box,kind:"detected"}));
         const imageMasks=(result.review_candidates||[]).filter(allowedCleanupBox)
           .map(box=>({...box,kind:"possible_logo"}));
-        cleanupSuggestions=[...textMasks,...imageMasks]
+        cleanupSuggestions=[...detectedMasks,...imageMasks]
           .filter((box,index,array)=>!array.slice(0,index).some(prev=>
             Math.abs(prev.x-box.x)<7 && Math.abs(prev.y-box.y)<7))
-          .slice(0,6);
+          .slice(0,12);
         renderCleanupBoxes();
         $("cleanupApplySuggestions").classList.toggle("hidden",!cleanupSuggestions.length);
+        const samples = Number(result.sampled_frames ?? result.sample_count) || 0;
         cleanupInfo(cleanupSuggestions.length?
-          textMasks.length+" likely text area(s) plus "+imageMasks.length+
-          " possible stationary-graphic area(s). Review each box before applying. Static real-world objects and faces can also trigger suggestions.":
+          detectedMasks.length+" detected area(s) plus "+imageMasks.length+
+          " uncertain graphic area(s)" + (samples ? " from " + samples + " sampled frames" : "") +
+          ". Review the suggested boxes; automatic cleanup also runs during export when enabled.":
           "No confident old-branding areas found. That does NOT certify the source as clean; scrub the video and draw boxes if needed.");
       }catch(error) {
         cleanupInfo("Automatic detection wasn't reliable: "+error.message+". Draw boxes manually.");
       }finally{button.disabled=false}
     });
     $("cleanupApplySuggestions").addEventListener("click",()=>{
-      const accepted=cleanupSuggestions.slice(0,6-cleanupRegions.length);
+      const accepted=cleanupSuggestions.slice(0,12-cleanupRegions.length);
       for(const box of accepted) {
         if(cleanupRegions.reduce((n,r)=>n+r.w*r.h,0)+box.w*box.h<=3000)
           cleanupRegions.push(box);
@@ -1477,6 +1534,7 @@
     const form = new FormData();
     form.append("source_rights_confirmed", "true");
     form.append("auto_cleanup", "true");
+    form.append("cleanup_mode", selectedCleanupMode());
     try {
       const submit = () => api(
         "/api/jobs/" + encodeURIComponent(job.id) + "/clean-rebrand",
@@ -1557,15 +1615,32 @@
     return {urls: [...new Set(urls)], error: ""};
   }
 
+  function selectedCleanupMode() {
+    return $("cleanupMode").value === "standard" ? "standard" : "deep";
+  }
+
+  function updateCleanupModeDescription() {
+    const keepsText = $("brandSubtitleMode").value === "existing";
+    const automatic = $("autoCleanup").checked;
+    $("cleanupMode").disabled = keepsText || !automatic;
+    $("autoCleanup").disabled = keepsText;
+    $("cleanupModeDescription").textContent = keepsText ?
+      "Existing text is being kept. Automatic cleanup, new captions, and the follow banner are skipped." : !automatic ?
+      "Automatic cleanup is off. Any manually selected areas will still be repaired before branding." : selectedCleanupMode() === "deep" ?
+      "Samples frames across the full video for old text and persistent logos, including surrounding shadows. Repaired areas can blur; review the finished video." :
+      "Checks a few frames for text. Possible non-text graphics are flagged for review. Repaired areas can blur; review the finished video.";
+  }
+
   function updateBrandSettingsSummary() {
     const profile = channelProfiles.find(item => item.id === $("brandOnlyProfile").value);
     const keepText = $("brandSubtitleMode").value === "existing";
     const parts = [$("brandLogoAlreadyEmbedded").checked ? "Keep existing logo" : (profile?.name || "Bajo Mundo TV")];
-    if (!keepText && $("autoCleanup").checked) parts.push("Smart cleanup");
+    if (!keepText && $("autoCleanup").checked) parts.push(selectedCleanupMode() === "deep" ? "Deep cleanup" : "Standard cleanup");
     if (keepText) parts.push("Keep existing text");
     else if ($("brandSubtitleMode").value === "auto") parts.push("Automatic captions");
     if (!keepText && $("brandFollowBanner").checked) parts.push("Follow banner");
     $("brandSettingsSummary").textContent = parts.join(" · ");
+    updateCleanupModeDescription();
   }
 
   function setBrandSourceMode(mode) {
@@ -1592,10 +1667,10 @@
     }
     if (fromLink) {
       $("cleanupVideo").pause();
-      cleanupInfo("Smart cleanup scans the converted video automatically. Review the finished MP4 before publishing.");
+      cleanupInfo("The selected cleanup mode runs before your logo, captions, and banner. Review the finished full-length MP4.");
     } else if (changed) {
       cleanupInfo(brandBatchFiles.length ?
-        "Preview the first selected video, or let smart cleanup scan it automatically." :
+        "Preview the first selected video, or use automatic cleanup before branding." :
         "Select your videos to preview existing on-screen text, logos and stickers.");
     }
     updateBrandBatchButton();
@@ -1617,6 +1692,7 @@
       cleanupRegions: brandSourceMode === "link" ? [] : cleanupRegions.map(region => ({...region})),
       cleanupAuthorized: $("cleanupAuthorized").checked,
       autoCleanup: $("autoCleanup").checked,
+      cleanupMode: selectedCleanupMode(),
       cropTop: Number($("brandCropTop").value),
       cropBottom: Number($("brandCropBottom").value),
       rights: $("brandOnlyRights").value,
@@ -1650,6 +1726,7 @@
     form.append("cleanup_regions", JSON.stringify(settings.cleanupRegions));
     form.append("cleanup_authorized", String(settings.cleanupAuthorized));
     form.append("auto_cleanup", String(!keepExistingText && settings.autoCleanup));
+    form.append("cleanup_mode", settings.cleanupMode || "deep");
     form.append("crop_top", String(settings.cropTop));
     form.append("crop_bottom", String(settings.cropBottom));
     form.append("rights", settings.rights);
@@ -1796,8 +1873,8 @@
     $("brandLinks").setAttribute("aria-invalid", String(Boolean($("brandLinks").value.trim() && parsed.error)));
     b.textContent = brandBatchBusy ? (fromLink ? "Starting your videos…" : "Uploading batch…") : fromLink ?
       (parsed.urls.length > 1 ? "Create " + parsed.urls.length + " branded videos ↗" : "Create my branded video ↗") :
-      "Brand " + (brandBatchFiles.length || "full") +
-      (brandBatchFiles.length === 1 ? " video ↗" : " full videos ↗");
+      (brandBatchFiles.length ? "Brand " + brandBatchFiles.length +
+        (brandBatchFiles.length === 1 ? " full video ↗" : " full videos ↗") : "Brand full videos ↗");
     updateBrandSettingsSummary();
   }
   async function submitBrandBatch() {
@@ -1853,6 +1930,10 @@
     });
     $("brandLinks").addEventListener("input", updateBrandBatchButton);
     $("autoCleanup").addEventListener("change",updateBrandBatchButton);
+    $("cleanupMode").addEventListener("change", () => {
+      invalidateCleanupPreview("Cleanup mode changed. Render a new comparison frame.");
+      updateBrandBatchButton();
+    });
     $("cleanupAuthorized").addEventListener("change",updateBrandBatchButton);
     $("brandCustomLogoBtn").addEventListener("click", () => $("brandCustomLogoFile").click());
     $("brandCustomLogoFile").addEventListener("change", event => {
@@ -2140,7 +2221,7 @@
       if (!response.ok) throw new Error("Cannot connect to the processing server.");
       config = await response.json();
       $("uploadLimit").textContent = "MP4, MOV, WEBM, MKV, M4V · Up to " + config.max_upload_mb + " MB";
-      $("brandVideoLimit").textContent = "Up to " + fullVideoLimitLabel() + " per video. One-hour videos supported.";
+      $("brandVideoLimit").textContent = "Up to " + fullVideoLimitLabel() + " per video, subject to available processing space. One-hour recordings supported.";
       if (config.needs_setup) {
         $("authModal").classList.remove("hidden");
         $("authError").textContent = "Server setup required: set APP_PASSWORD in the host's environment variables.";

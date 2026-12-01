@@ -3,9 +3,12 @@ import math
 import shutil
 from pathlib import Path
 
+from clipconvert_core.source_planning import (
+    RESERVE_BYTES, apply_plan, check_download_space, plan_source,
+)
+
 
 MAX_LINKS = 20
-RESERVE_BYTES = 180 * 1024 * 1024
 
 
 class PipelineCancelled(Exception):
@@ -19,7 +22,7 @@ def parse_urls(core, text):
     return list(dict.fromkeys(core.source_url(value) for value in values))
 
 
-def download_source(core, url, directory, progress, check_cancelled, max_bytes):
+def download_source(core, url, directory, progress, check_cancelled, max_bytes, *, output_directory=None):
     """Download into a caller-owned temporary folder without publishing a core job.
 
     The caller always removes this folder, including incomplete fragments and
@@ -37,6 +40,8 @@ def download_source(core, url, directory, progress, check_cancelled, max_bytes):
         "js_runtimes": {"node": {}}, "quiet": True, "no_warnings": True,
         "noplaylist": True, "ignoreerrors": False, "cachedir": False,
         "socket_timeout": 20, "retries": 2, "fragment_retries": 2,
+        "skip_unavailable_fragments": False, "keep_fragments": False,
+        "hls_prefer_native": True,
         "concurrent_fragment_downloads": min(8, max(1, int(core._env("DOWNLOAD_FRAGMENTS", "6")))),
         # A fixed basename avoids trusting an extractor's media id as a path.
         "outtmpl": str(directory / "source.%(ext)s"), "restrictfilenames": True,
@@ -55,29 +60,27 @@ def download_source(core, url, directory, progress, check_cancelled, max_bytes):
     if (not isinstance(duration, (int, float)) or not math.isfinite(duration)
             or not 0 < duration <= core.DURATION_LIMIT["mp4"]):
         raise ValueError("Choose a finished video with a verified duration of up to four hours.")
-    estimated = info.get("filesize") or info.get("filesize_approx") or 0
-    if estimated and estimated > max_bytes:
-        raise ValueError("This source exceeds the supported video size.")
-    if estimated and shutil.disk_usage(directory).free < estimated + RESERVE_BYTES:
-        raise ValueError("There is not enough temporary space for this video. Try a smaller source.")
+    plan = plan_source(info, directory, max_bytes, output_directory=output_directory)
+    options["max_filesize"] = plan.source_limit
+    downloaded_streams = {}
 
     def check_storage():
         check_cancelled()
-        written = sum(path.stat().st_size for path in directory.iterdir()
-                      if path.is_file() and not path.is_symlink())
-        if written > max_bytes:
-            raise ValueError("This source exceeds the supported video size.")
-        if shutil.disk_usage(directory).free < RESERVE_BYTES:
-            raise ValueError("Temporary processing space is full. Try a smaller source.")
+        check_download_space(directory, plan)
 
     def download_progress(update):
         check_storage()
         if update.get("status") == "downloading":
             downloaded = update.get("downloaded_bytes") or 0
             total = update.get("total_bytes") or update.get("total_bytes_estimate") or 0
-            if downloaded > max_bytes or total > max_bytes:
-                raise ValueError("This source exceeds the supported video size.")
-            fraction = min(.85, .08 + .77 * downloaded / total) if total else .15
+            if downloaded > plan.source_limit or total > plan.source_limit:
+                raise ValueError("The combined video and audio exceed the available processing space.")
+            stream = str((update.get("info_dict") or {}).get("format_id") or update.get("filename") or "source")
+            downloaded_streams[stream] = max(downloaded_streams.get(stream, 0), downloaded)
+            combined = sum(downloaded_streams.values())
+            if combined > plan.source_limit:
+                raise ValueError("The combined video and audio exceed the available processing space.")
+            fraction = min(.85, .08 + .77 * combined / plan.estimated_bytes)
             progress(fraction, "Converting your link: downloading the full video and original audio…")
         elif update.get("status") == "finished":
             progress(.88, "Preparing the full video for your channel settings…")
@@ -101,6 +104,7 @@ def download_source(core, url, directory, progress, check_cancelled, max_bytes):
     options.update(core.youtube_output_options("mp4", 0))
     options.update(progress_hooks=[download_progress], postprocessor_hooks=[merge_progress])
     with core.yt_dlp.YoutubeDL(options) as downloader:
+        apply_plan(downloader, info, plan)
         downloader.process_info(info)
     check_cancelled()
     # process_info mutates filepath only after a successful download enters
@@ -111,8 +115,10 @@ def download_source(core, url, directory, progress, check_cancelled, max_bytes):
     if (path is None or path.suffix.lower() not in (".mp4", ".mkv", ".webm", ".mov", ".m4v")
             or path.name != "source" + path.suffix or path.is_symlink()
             or path.resolve().parent != directory.resolve() or not path.is_file()
-            or not 0 < path.stat().st_size <= max_bytes):
+            or not 0 < path.stat().st_size <= plan.source_limit):
         raise ValueError("The source did not produce one complete video for processing.")
     progress(1, "Video converted. Applying your channel settings…")
     return {"path": path, "title": str(info.get("title") or "Video")[:180],
-            "duration": duration, "provider": "facebook" if core.is_facebook_source(url) else "youtube"}
+            "duration": duration, "provider": "facebook" if core.is_facebook_source(url) else "youtube",
+            "source_estimated_bytes": plan.estimated_bytes, "source_resolution": plan.resolution,
+            "source_audio_expected": plan.audio_expected, "reserved_output_bytes": plan.output_bytes}

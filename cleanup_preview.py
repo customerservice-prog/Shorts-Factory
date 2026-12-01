@@ -1,6 +1,6 @@
 """Small, disposable before/after preview of selected source graphics.
 
-Uses the same FFmpeg delogo interpolation as the full-length editor. A still
+Uses the same repair graph as the full-length editor. A still
 frame is an illustrative sample, not proof that overlays are removed for the
 entire video, or that previously obscured pixels were genuinely reconstructed.
 """
@@ -11,14 +11,16 @@ import tempfile
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from overlay_cleanup import delogo_filters, normalize_masks
+from overlay_cleanup import normalize_masks
+from cleanup_render import cleanup_filter_graph, validate_cleanup_mode
 from brand_only import POSITIONS
 
 
 def preview_frame(frame_bytes, masks, logo=None, *, position="top_right",
                   logo_size=24, logo_opacity=100,
-                  crop_top=0, crop_bottom=0):
+                  crop_top=0, crop_bottom=0, cleanup_mode="deep"):
     masks = normalize_masks(masks)
+    validate_cleanup_mode(cleanup_mode)
     if not isinstance(frame_bytes, bytes) or not 0 < len(frame_bytes) <= 5_000_000:
         raise ValueError("Preview frame must be a JPEG or PNG smaller than 5 MB")
     if position not in POSITIONS:
@@ -46,19 +48,19 @@ def preview_frame(frame_bytes, masks, logo=None, *, position="top_right",
         raise ValueError("The preview frame is unreadable") from exc
 
     width,height=frame.size
-    filters=delogo_filters(masks,width,height)
-    if crop_top or crop_bottom:
-        filters.append(
-            f"crop=iw:trunc(ih*{(100-crop_top-crop_bottom)/200:.6f})*2:"
-            f"0:trunc(ih*{crop_top/200:.6f})*2"
-        )
-    if filters:
+    if masks or crop_top or crop_bottom:
         with tempfile.TemporaryDirectory() as directory:
             before=Path(directory)/"before.png"
             after=Path(directory)/"processed.png"
             frame.save(before,format="PNG")
+            filters=cleanup_filter_graph(masks,width,height,directory,
+                mode=cleanup_mode,output_label="cleaned")
+            post=(f"crop=iw:trunc(ih*{(100-crop_top-crop_bottom)/200:.6f})*2:"
+                  f"0:trunc(ih*{crop_top/200:.6f})*2") if crop_top or crop_bottom else "null"
+            filters.append(f"[cleaned]{post}[outv]")
             cmd=["ffmpeg","-hide_banner","-nostdin","-loglevel","error","-y",
-                 "-i",str(before),"-vf",",".join(filters),
+                 "-i",str(before),"-filter_complex_threads","2",
+                 "-filter_complex",";".join(filters),"-map","[outv]",
                  "-frames:v","1","-update","1",str(after)]
             try:
                 subprocess.run(cmd,check=True,capture_output=True,timeout=30)

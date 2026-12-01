@@ -25,7 +25,7 @@ from brand_only import probe_media
                      'FFmpeg and FFprobe required for automatic-pipeline verification')
 class AutomaticLinkMediaTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir='/workspace' if Path('/workspace').is_dir() else None)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.base = self.root / 'studio'
@@ -33,6 +33,7 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         self.base.mkdir()
         self.scratch.mkdir()
         self.original = self.root / 'original.mkv'
+        self.fixture_duration = 4.0
         subprocess.run([
             'ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
             '-f', 'lavfi', '-i', 'color=c=blue:s=320x600:r=15:d=4',
@@ -76,7 +77,7 @@ class AutomaticLinkMediaTests(unittest.TestCase):
             'logo_opacity': '100', 'keep_existing_text': 'true',
         }
 
-    def converted_fixture(self, core, url, directory, progress, check_cancelled, max_bytes):
+    def converted_fixture(self, core, url, directory, progress, check_cancelled, max_bytes, **_kwargs):
         self.assertEqual(url, self.url)
         check_cancelled()
         directory = Path(directory)
@@ -93,7 +94,7 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         progress(1.0, 'MP4 conversion complete')
         self.converted_paths.append(destination)
         return {'path': destination, 'title': 'Synthetic pipeline video',
-                'duration': 4.0, 'provider': 'facebook'}
+                'duration': self.fixture_duration, 'provider': 'facebook', 'source_audio_expected': True}
 
     def enqueue(self):
         response = self.client.post('/api/brand-links', data=self.data, headers=self.headers)
@@ -103,7 +104,7 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         return jobs[0]['id']
 
     def wait_finished(self, job_id):
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             response = self.client.get('/api/jobs/' + job_id, headers=self.headers)
             self.assertEqual(response.status_code, 200, response.text)
@@ -199,6 +200,57 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         self.assertNotEqual(retry_id, job_id)
         self.assertEqual(retried['status'], 'completed', retried)
         self.assert_source_released(retry_id)
+
+    def test_one_hour_pipeline_preserves_end_marker_audio_and_full_duration(self):
+        import array
+        import link_pipeline
+        self.fixture_duration = 3600.0
+        subprocess.run([
+            'ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+            '-f', 'lavfi', '-i', 'color=c=blue:s=160x96:r=2:d=3600',
+            '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=8000:duration=3600',
+            '-vf', "drawbox=color=yellow:t=fill:enable='gte(t,3598)'",
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-g', '4',
+            '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '16k',
+            '-shortest', str(self.original),
+        ], check=True, capture_output=True, timeout=60)
+        with patch.object(link_pipeline, 'download_source', self.converted_fixture):
+            job_id = self.enqueue()
+            result = self.wait_finished(job_id)
+        self.assertEqual(result['status'], 'completed', result)
+        clip = result['clips'][0]
+        output = studio.job_dir(job_id) / 'outputs' / clip['file']
+        source, final = probe_media(self.original), probe_media(output)
+        self.assertAlmostEqual(final['duration'], 3600, delta=0.6)
+        self.assertAlmostEqual(source['duration'], final['duration'], delta=0.6)
+        self.assertTrue(final['has_audio'])
+        self.assertTrue(clip['technical']['full_length'])
+        self.assertTrue(clip['technical']['logo_added'])
+        self.assertEqual((final['width'], final['height']), (160, 96))
+        self.assert_source_released(job_id)
+
+        def marker(timestamp):
+            frame = subprocess.run([
+                'ffmpeg', '-hide_banner', '-loglevel', 'error', '-ss', str(timestamp),
+                '-i', str(output), '-vf', 'crop=2:2:50:70,format=rgb24',
+                '-frames:v', '1', '-f', 'rawvideo', 'pipe:1',
+            ], check=True, capture_output=True, timeout=15)
+            self.assertEqual(len(frame.stdout), 12)
+            return tuple(frame.stdout[:3])
+        start, end = marker(0), marker(3599)
+        self.assertGreater(start[2], 150)
+        self.assertLess(start[0], 80)
+        self.assertGreater(end[0], 150)
+        self.assertGreater(end[1], 150)
+        self.assertLess(end[2], 100)
+        sound = subprocess.run([
+            'ffmpeg', '-hide_banner', '-loglevel', 'error', '-ss', '3599', '-i', str(output),
+            '-map', '0:a:0', '-t', '0.5', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1',
+        ], check=True, capture_output=True, timeout=15)
+        samples = array.array('h', sound.stdout)
+        self.assertGreater(len(samples), 3000)
+        self.assertGreater(sum(abs(value) for value in samples) / len(samples), 500,
+                           'The last second must contain the original audio, not a silent or missing tail')
 
 
 if __name__ == '__main__':

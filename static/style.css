@@ -500,6 +500,16 @@ body.has-results:not(.show-editor) .brand-quick{display:none}
 .cleanup-seek input{width:100%;accent-color:#c6fa63}
 .cleanup-authorized{display:flex;gap:10px;color:#d4e1d8;font-size:11px;line-height:1.6}
 .cleanup-authorized input{accent-color:#ceff6d;align-self:flex-start;margin-top:3px}
+.cleanup-mode-control{display:grid;gap:8px;margin:14px 0}
+.cleanup-mode-control label{font-size:11px;font-weight:800;color:#e1ecdf}
+.cleanup-mode-control select{min-width:0;width:100%;padding:10px;color:#eef6ed;background:#0c151b;
+ border:1px solid #46624b;border-radius:8px;font-size:11px}
+.cleanup-mode-control p{font-size:11px;line-height:1.7;color:#b4c8bc;margin:0}
+.cleanup-mode-control select:disabled{opacity:.6}
+.cleanup-outcome{padding:17px 20px;margin:0 0 20px;border:1px solid #425c46;border-radius:12px;background:#15221d}
+.cleanup-outcome strong{font-size:13px;color:#d8f6c6}
+.cleanup-outcome p{font-size:12px;line-height:1.7;color:#d0dfd4;margin:7px 0}
+.cleanup-outcome small{display:block;font-size:11px;line-height:1.7;color:#aabfb1}
 .cleanup-graphics .hidden{display:none!important}
 @media(max-width:600px){.cleanup-graphics{padding:12px}.cleanup-commands button{flex:1 1 43%}.cleanup-video-shell{max-height:460px}}
 

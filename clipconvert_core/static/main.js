@@ -8,7 +8,7 @@ const routes={
     ["What is ClipConvert?","A web tool that converts permitted public YouTube videos into downloadable MP3 audio or MP4 video using server-side FFmpeg and yt-dlp."],
     ["Is the converter free?","Yes. There is no account, subscription or payment required. Downloads are not subject to a daily conversion quota, but server capacity and permitted sources still apply."],
     ["What YouTube links work?","Normal watch URLs, youtu.be share links, Shorts, embed URLs, and finished livestream URLs. Private, age-gated or otherwise restricted content may fail."],
-    ["Which formats are available?","Best available (Auto) is selected by default. For MP3, Auto encodes the best source audio at up to 320 kbps; this cannot improve a lower-quality source. For MP4, Auto chooses the highest available video resolution without a fixed cap. You can also choose manual quality limits."],
+    ["Which formats are available?","Best available (Auto) is selected by default. For MP3, Auto encodes the best source audio at up to 320 kbps; this cannot improve a lower-quality source. For MP4, Auto chooses a complete video and audio selection that fits the available processing space. Long videos prefer up to 1080p and 30 fps when available. You can also choose manual quality limits."],
     ["How long can my video be?","Up to 240 minutes for MP3 conversion and up to 240 minutes for MP4 conversion."],
     ["Why does a conversion sometimes fail?","YouTube may restrict access, the original may be unavailable, the source may exceed size limits, or the server may be temporarily busy. Videos that require sign-in or bypassing restrictions are not supported."],
     ["Where is the file saved?","In your browser's normal downloads folder. On phones, check Files or Downloads."],
@@ -937,7 +937,7 @@ async function submitConversion(e){
     const file=$("uploadInput").files[0];
     if(!file){showError("formError","Choose an audio or video file to upload.");return;}
     if(file.size>100*1024*1024){
-      showError("formError","Files must be 100 MB or smaller.");
+      showError("formError","This basic converter accepts files up to 100 MB. For larger videos, use the Shorts Factory upload link.");
       return;
     }
   }

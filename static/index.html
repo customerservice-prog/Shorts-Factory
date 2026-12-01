@@ -7,7 +7,7 @@
   <title>Shorts Factory — AI Clip Studio</title>
   <meta name="description" content="Turn long videos into captioned, branded, vertical Shorts with a private editing studio.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=18">
+  <link rel="stylesheet" href="/style.css?v=19">
 </head>
 <body>
   <div class="app-shell">
@@ -82,6 +82,9 @@
             <div class="project-source"><span class="project-source-icon">▣</span><div><small>YOUR ORIGINAL VIDEO</small><strong id="resultsSource">Source video</strong></div></div>
             <div class="project-meta"><span id="resultsTotal">5 ready-to-post clips</span><span class="project-separator">•</span><span>1080 × 1920 HD</span><span class="project-separator">•</span><span>MP4 exports</span></div>
           </div>
+          <section id="cleanupOutcome" class="cleanup-outcome hidden" aria-labelledby="cleanupOutcomeTitle">
+            <strong id="cleanupOutcomeTitle">Cleanup results</strong><p id="cleanupOutcomeSummary"></p><small id="cleanupOutcomeNote"></small>
+          </section>
           <div class="review-stage">
             <div class="stage-main">
               <div class="stage-media" id="stageMedia">
@@ -150,7 +153,7 @@
 
         <section class="brand-quick" id="brandQuick" aria-label="Batch brand entire videos">
           <div class="brand-quick-head">
-            <span class="eyebrow"><span class="ready-dot"></span> FAST MODE · NO CUTTING</span>
+            <span class="eyebrow"><span class="ready-dot"></span> FULL VIDEO · NO CUTTING</span>
             <h2 id="brandQuickTitle">Brand full videos. Automatically.</h2>
             <p id="brandQuickDescription">Select one video or a batch. Keep the complete footage and original audio, clean old graphics, and add your channel logo, speech captions, and a short follow banner.</p>
           </div>
@@ -163,9 +166,9 @@
               <div id="brandLinkSource" class="brand-link-source hidden">
                 <label for="brandLinks">YouTube or Facebook links</label>
                 <textarea id="brandLinks" rows="4" placeholder="Paste a YouTube or Facebook video link" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="brandLinkHint brandLinkStatus"></textarea>
-                <p id="brandLinkHint">One link per line · Up to 20 videos</p>
+                <p id="brandLinkHint">One link per line · Up to 20 videos · One-hour recordings supported</p>
                 <p id="brandLinkStatus" class="brand-link-status" role="status">Paste a link to get started.</p>
-                <ol class="brand-pipeline-steps" aria-label="Automatic video workflow"><li><span>1</span><div><strong>Convert your link</strong><small>Get the full video and its original audio.</small></div></li><li><span>2</span><div><strong>Apply your channel style</strong><small>Smart cleanup, logo, captions, and follow banner.</small></div></li><li><span>3</span><div><strong>Save the final branded MP4</strong><small>Your finished video appears in My exports.</small></div></li></ol>
+                <ol class="brand-pipeline-steps" aria-label="Automatic video workflow"><li><span>1</span><div><strong>Convert your link</strong><small>Keep the full video and original audio, including one-hour recordings.</small></div></li><li><span>2</span><div><strong>Clean, then apply your style</strong><small>Apply your cleanup, logo, captions, and follow banner settings.</small></div></li><li><span>3</span><div><strong>Save the final branded MP4</strong><small>Your finished video appears in My exports.</small></div></li></ol>
               </div>
               <div class="brand-file-drop" id="brandBatchDrop" role="button" tabindex="0" aria-label="Choose one or more entire videos">
                 <input id="brandBatchFiles" type="file" accept=".mp4,.mov,.webm,.mkv,.m4v,video/*" multiple hidden>
@@ -181,7 +184,7 @@
                 <div id="brandExistingTextOptions"></div>
               </fieldset>
             </div>
-            <details id="brandSettings" class="brand-settings" open><summary><strong>Your channel style</strong><small id="brandSettingsSummary">Bajo Mundo TV · Automatic captions · Follow banner</small><span>Customize settings</span></summary><div class="brand-quick-controls">
+            <details id="brandSettings" class="brand-settings" open><summary><strong>Your channel style</strong><small id="brandSettingsSummary">Bajo Mundo TV · Deep cleanup · Automatic captions · Follow banner</small><span>Customize settings</span></summary><div class="brand-quick-controls">
               <label for="brandOnlyProfile">Apply this channel logo</label>
               <select id="brandOnlyProfile"><option value="bajo-mundo" selected>Bajo Mundo TV · Original logo</option><option value="bajo-mundo-studio">Bajo Mundo TV · Alternative watermark</option></select>
               <div class="brand-custom-upload">
@@ -207,12 +210,12 @@
               </div>
               <label class="watermark-avoid-duplicate">
                 <input id="brandLogoAlreadyEmbedded" type="checkbox">
-                This video already contains the correct Bajo Mundo TV logo — don't add a second copy
+                Keep the existing channel logo at the selected position and size — don't add a second copy
               </label>
               <section class="cleanup-graphics" id="cleanupGraphics" aria-label="Clean unwanted graphics from your footage">
                 <div class="cleanup-head">
-                  <strong>Clean old graphics · Smart assist</strong>
-                  <small>Remove embedded text, stickers or old channel graphics before applying the original Bajo Mundo TV logo.</small>
+                  <strong>Clean old graphics before branding</strong>
+                  <small>Repair detected old text and persistent logos before applying your channel logo.</small>
                 </div>
                 <div class="cleanup-video-shell hidden" id="cleanupVideoShell">
                   <span class="cleanup-before-label">ORIGINAL VIDEO · NOT CLEANED</span>
@@ -236,16 +239,20 @@
                 </div>
                 <label class="cleanup-auto">
                   <input type="checkbox" id="autoCleanup" checked>
-                  <span><strong>Smart cleanup on every video</strong>
-                  <small>Automatically scan and repair confidently detected text areas during export. Other possible logos or face-cams are flagged for review, not blindly erased.</small></span>
+                  <span><strong>Automatically clean old graphics</strong>
+                  <small>Use the selected cleanup mode before adding your new branding.</small></span>
                 </label>
+                <div class="cleanup-mode-control"><label for="cleanupMode">Cleanup mode</label>
+                  <select id="cleanupMode" aria-describedby="cleanupModeDescription"><option value="deep" selected>Deep · text and graphics</option><option value="standard">Standard · text cleanup</option></select>
+                  <p id="cleanupModeDescription">Samples frames across the full video for old text and persistent logos, including surrounding shadows. Repaired areas can blur; review the finished video.</p>
+                </div>
                 <div class="cleanup-commands">
                   <button type="button" id="cleanupSuggest" disabled>✦ Preview detected overlays</button>
                   <button type="button" id="cleanupApplySuggestions" class="hidden">Apply suggestions</button>
                   <button type="button" id="cleanupClear">Clear all boxes</button>
                 </div>
-                <p id="cleanupInfo" role="status">Select a video. Smart cleanup runs automatically on authorized exports, while you can also preview suggestions and draw your own removal boxes.</p>
-                <p class="cleanup-limit">Smart cleanup estimates missing pixels and may blur complex footage. Text suggestions can be automatically applied only after permission is confirmed; uncertain graphic areas remain review-only. Every full-length export requires visual review before publishing. Batch manual boxes use the same positions in each video.</p>
+                <p id="cleanupInfo" role="status">Deep cleanup samples across the full video during export. For uploaded videos, you can also preview suggestions and mark areas manually.</p>
+                <p class="cleanup-limit">Cleanup reconstructs selected areas and can leave blur or graphics that were not detected. Uncertain areas are flagged for review. Manual boxes use the same positions in each selected video.</p>
               </section>
               <div class="brand-show-style">
                 <strong>Show-style video presentation</strong>
@@ -397,6 +404,6 @@
   </section>
   <div class="toast hidden" id="toast" role="status"></div>
   <script src="/safe-download.js?v=1" defer></script>
-  <script src="/app.js?v=18" defer></script>
+  <script src="/app.js?v=19" defer></script>
 </body>
 </html>

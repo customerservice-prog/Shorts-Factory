@@ -17,12 +17,12 @@ jobs:
       - name: Install media test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          sudo apt-get install -y ffmpeg fonts-dejavu-core tesseract-ocr tesseract-ocr-spa
       - name: Install API and image test dependencies
         run: python -m pip install fastapi==0.118.0 uvicorn==0.37.0 python-multipart==0.0.20 "yt-dlp[default]==2026.11.23" httpx "Pillow>=11.0,<13.0"
       - name: Python syntax and logic tests
         run: |
-          python -m py_compile app.py pipeline.py branding.py review.py brand_only.py show_style.py overlay_cleanup.py cleanup_preview.py video_uploads.py export_downloads.py clipconvert_integration.py link_pipeline.py clipconvert_core/*.py
+          python -m py_compile app.py pipeline.py branding.py review.py brand_only.py show_style.py overlay_cleanup.py cleanup_detection.py cleanup_render.py cleanup_preservation.py cleanup_preview.py video_uploads.py export_downloads.py clipconvert_integration.py link_pipeline.py clipconvert_core/*.py
           python -m unittest discover -s tests -v
       - name: Browser JavaScript syntax
         run: |
