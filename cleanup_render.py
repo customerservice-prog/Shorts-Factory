@@ -16,41 +16,104 @@ from overlay_cleanup import delogo_filters, mask_enable, merge_cleanup_regions, 
 
 
 CLEANUP_MODES = ("deep", "standard")
-CLEANUP_RENDER_REVISION = 3
-_DIRECTIONAL_KERNEL = 32
+CLEANUP_RENDER_REVISION = 4
+_DIRECTIONAL_KERNEL = 48
 _BITMAP_KERNEL = 48
 
 
+def _boundary_variation(points):
+    """Excess variation: zero for a flat or monotonic boundary, high for texture."""
+    parts = []
+    for plane in ("lum", "cb", "cr"):
+        samples = [f"{plane}({x},{y})" for x, y in points]
+        changes = "+".join(f"max(abs({second}-{first})-4,0)"
+                           for first, second in zip(samples, samples[1:]))
+        parts.append(f"max({changes}-max(abs({samples[-1]}-{samples[0]})-4,0),0)")
+    return "+".join(parts)
+
+
+def _constant_samples(points):
+    changes = []
+    for plane in ("lum", "cb", "cr"):
+        samples = [f"{plane}({x},{y})" for x, y in points]
+        changes.extend(f"max(abs({second}-{first})-4,0)"
+                       for first, second in zip(samples, samples[1:]))
+    return f"lte({'+'.join(changes)},8)"
+
+
 def _directional_filter(left, top, right, bottom, width, height, region):
-    """Continue matching opposite edges, retaining bitmap repair elsewhere.
+    """Continue simple edges; keep the original bitmap for uncertain texture.
 
     Work only on the bounded patch, in 4:4:4 so the colour probes use identical
     coordinates in every plane. Compare all three channels to avoid choosing
-    the wrong direction at a chroma-only edge. The same decision is made for
-    each output plane. Sampling two pixels beyond the bitmap also avoids its
-    antialiasing edge. When neither opposite pair is clean, do no extra work.
+    the wrong direction at a chroma-only edge. Matching distant endpoints alone
+    is insufficient: repeated texture can match by chance. Require simple clean
+    borders across the region and little local change along the chosen axis.
     """
     lx, ty, rx, by = left - 2, top - 2, right + 2, bottom + 2
-    vertical = ty >= 0 and by < height
-    horizontal = lx >= 0 and rx < width
+    vertical = ty >= 3 and by + 3 < height
+    horizontal = lx >= 3 and rx + 3 < width
     if not (vertical or horizontal):
         return ""
+    # Unevenly spaced samples reduce aliasing against repeating brick/grain
+    # patterns. A single sharp colour transition and a smooth gradient are
+    # monotonic and pass; oscillating borders retain the whole bitmap estimate.
+    fractions = (0, .13, .31, .53, .79, 1)
+    xs = [left + round((right - left) * fraction) for fraction in fractions]
+    ys = [top + round((bottom - top) * fraction) for fraction in fractions]
+    boundaries = []
+    if vertical:
+        boundaries.extend([[(x, ty) for x in xs], [(x, by) for x in xs]])
+    if horizontal:
+        boundaries.extend([[(lx, y) for y in ys], [(rx, y) for y in ys]])
+    boundary_variation = "+".join(_boundary_variation(points) for points in boundaries)
+    # Multiple colour bands are not monotonic, but still support continuation
+    # when a two-thirds majority of sampled lines is constant through BOTH
+    # clean context strips. This tolerates a small unrelated corner graphic;
+    # each repaired pixel must still pass its own local continuation check.
+    # Repeating checker/wood/brick texture fails this wider check.
+    # The per-channel dead zone ignores small codec/quantization noise instead
+    # of allowing it to switch the whole patch between two repair methods.
+    rows = (0, ty // 3, ty * 2 // 3, ty, by, by + (height - 1 - by) // 3,
+            by + 2 * (height - 1 - by) // 3, height - 1)
+    columns = (0, lx // 3, lx * 2 // 3, lx, rx, rx + (width - 1 - rx) // 3,
+               rx + 2 * (width - 1 - rx) // 3, width - 1)
+    constant_v = ("gte(" + "+".join(_constant_samples([(x, y) for y in rows]) for x in xs)
+                  + ",4)") if vertical else "0"
+    constant_h = ("gte(" + "+".join(_constant_samples([(x, y) for x in columns]) for y in ys)
+                  + ",4)") if horizontal else "0"
+    # Register value 1 allows vertical continuation, 2 horizontal, 3 both.
+    context = f"if(lte({boundary_variation},8),3,({constant_v})+2*({constant_h}))"
     difference_v = "+".join(f"abs({plane}(X,{ty})-{plane}(X,{by}))"
                             for plane in ("lum", "cb", "cr"))
     difference_h = "+".join(f"abs({plane}({lx},Y)-{plane}({rx},Y))"
                             for plane in ("lum", "cb", "cr"))
+    local_v = "+".join(f"max(abs({plane}(X,{ty})-{plane}(X,{ty-3}))-4,0)+"
+                       f"max(abs({plane}(X,{by+3})-{plane}(X,{by}))-4,0)"
+                       for plane in ("lum", "cb", "cr"))
+    local_h = "+".join(f"max(abs({plane}({lx},Y)-{plane}({lx-3},Y))-4,0)+"
+                       f"max(abs({plane}({rx+3},Y)-{plane}({rx},Y))-4,0)"
+                       for plane in ("lum", "cb", "cr"))
+    difference_v = f"if(eq(ld(9),1)+eq(ld(9),3),if(lte({local_v},12),{difference_v},766),766)"
+    difference_h = f"if(gte(ld(9),2),if(lte({local_h},12),{difference_h},766),766)"
     fill_v = f"(p(X,{ty})*({by}-Y)+p(X,{by})*(Y-{ty}))/{by-ty}"
     fill_h = f"(p({lx},Y)*({rx}-X)+p({rx},Y)*(X-{lx}))/{rx-lx}"
     # A 40/765 combined colour difference allows gentle gradients while
     # rejecting strong conflicting boundaries and leaving the bitmap fallback.
     if vertical and horizontal:
-        body = (f"st(0,{difference_v});st(1,{difference_h});"
+        body = (f"st(0,{difference_v});if(eq(ld(0),0),{fill_v},"
+                f"st(1,{difference_h});"
                 f"if(lte(min(ld(0),ld(1)),40),"
-                f"if(lte(ld(0),ld(1)),{fill_v},{fill_h}),p(X,Y))")
+                f"if(lte(ld(0),ld(1)),{fill_v},{fill_h}),p(X,Y)))")
     else:
         difference, fill = (difference_v, fill_v) if vertical else (difference_h, fill_h)
         body = f"if(lte({difference},40),{fill},p(X,Y))"
-    expression = (f"if(between(X,{left},{right})*between(Y,{top},{bottom}),"
+    # FFmpeg GEQ evaluates every row from X=0 and gives each plane/thread its
+    # own expression state. Refresh register 9 at the start of EVERY row, even
+    # outside the mask: no previous frame, slice or colour-plane state is used.
+    # This avoids repeating the region-wide border check for every pixel.
+    expression = (f"if(eq(X,0),st(9,{context}));"
+                  f"if(gt(ld(9),0)*between(X,{left},{right})*between(Y,{top},{bottom}),"
                   f"{body},p(X,Y))")
     planes = ":".join(f"{name}='{expression}'" for name in ("lum", "cb", "cr"))
     # Returning to the source chroma format before overlay leaves every pixel
@@ -124,9 +187,9 @@ def cleanup_filter_graph(regions, width, height, directory, *, mode="deep",
         cb = min(height - height % 2, math.ceil((y + h + margin) / 2) * 2)
         cw, ch = cr - cx, cb - cy
         # Bound the erased kernel, not the resolution of the finished video.
-        # Edge continuation needs fewer samples than an isotropic bitmap
-        # estimate. Bound its extra per-pixel work without slowing hour-long
-        # exports. Corners with no opposite clean edges retain the old kernel.
+        # Directional rejection must retain the original bitmap resolution.
+        # Keep both kernels at 48; reducing the fallback to 32 loses texture
+        # even when a later confidence check correctly rejects interpolation.
         opposite_edges = ((x > 0 and x + w < width - width % 2)
                           or (y > 0 and y + h < height - height % 2))
         kernel = _DIRECTIONAL_KERNEL if opposite_edges else _BITMAP_KERNEL

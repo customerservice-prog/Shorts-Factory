@@ -217,11 +217,19 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         import array
         import link_pipeline
         self.fixture_duration = 3600.0
+        self.data.update({
+            'auto_cleanup': 'false', 'cleanup_authorized': 'true', 'cleanup_mode': 'deep',
+            'cleanup_regions': json.dumps([{'x': 6.25, 'y': 62.5, 'w': 15, 'h': 100 * 20 / 96,
+                                            'start': 3598, 'end': 3600}]),
+        })
         subprocess.run([
             'ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
             '-f', 'lavfi', '-i', 'color=c=blue:s=160x96:r=2:d=3600',
             '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=8000:duration=3600',
-            '-vf', "drawbox=color=yellow:t=fill:enable='gte(t,3598)'",
+            # Draw the old graphic after the end marker. It starts before the
+            # repair window, proving both inactive preservation and late repair.
+            '-vf', "drawbox=color=yellow:t=fill:enable='gte(t,3598)',"
+                   "drawbox=x=10:y=60:w=24:h=20:color=white:t=fill:enable='gte(t,3596)'",
             '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-g', '4',
             '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '16k',
             '-shortest', str(self.original),
@@ -238,23 +246,36 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         self.assertTrue(final['has_audio'])
         self.assertTrue(clip['technical']['full_length'])
         self.assertTrue(clip['technical']['logo_added'])
+        self.assertEqual(clip['technical']['cleanup_region_count'], 1)
+        self.assertEqual(clip['technical']['cleanup_mode'], 'deep')
         self.assertEqual((final['width'], final['height']), (160, 96))
         self.assert_source_retained_for_review(job_id)
 
-        def marker(timestamp):
+        def pixel_at(path, timestamp, x=50, y=70):
             frame = subprocess.run([
                 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-ss', str(timestamp),
-                '-i', str(output), '-vf', 'crop=2:2:50:70,format=rgb24',
+                '-i', str(path), '-vf', f'crop=2:2:{x}:{y},format=rgb24',
                 '-frames:v', '1', '-f', 'rawvideo', 'pipe:1',
             ], check=True, capture_output=True, timeout=15)
             self.assertEqual(len(frame.stdout), 12)
             return tuple(frame.stdout[:3])
-        start, end = marker(0), marker(3599)
+        start, end = pixel_at(output, 0), pixel_at(output, 3599)
         self.assertGreater(start[2], 150)
         self.assertLess(start[0], 80)
         self.assertGreater(end[0], 150)
         self.assertGreater(end[1], 150)
         self.assertLess(end[2], 100)
+        unselected_time = pixel_at(output, 3597, 20, 70)
+        self.assertTrue(all(channel > 210 for channel in unselected_time),
+                        'The graphic must remain untouched before the selected repair window')
+        original_graphic = pixel_at(self.original, 3599, 20, 70)
+        repaired_graphic = pixel_at(output, 3599, 20, 70)
+        self.assertTrue(all(channel > 210 for channel in original_graphic),
+                        'The original must actually contain the late white graphic')
+        self.assertGreater(repaired_graphic[0], 150)
+        self.assertGreater(repaired_graphic[1], 150)
+        self.assertLess(repaired_graphic[2], 100,
+                        'The late timed cleanup must remove the graphic before branding')
         sound = subprocess.run([
             'ffmpeg', '-hide_banner', '-loglevel', 'error', '-ss', '3599', '-i', str(output),
             '-map', '0:a:0', '-t', '0.5', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1',
