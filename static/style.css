@@ -596,11 +596,11 @@ padding:9px 12px;background:#1e2227;color:#ebd5b6;margin:10px 0}
 .brand-settings[open]>summary span::after{content:" −"}
 .brand-settings>.brand-quick-controls{border:0;border-top:1px solid #344a40;border-radius:0}
 .brand-source-permission{margin:22px 0 0}
-#brandWorkspace[data-source="link"] .cleanup-video-shell,
-#brandWorkspace[data-source="link"] .cleanup-seek,
-#brandWorkspace[data-source="link"] .cleanup-preview-controls,
-#brandWorkspace[data-source="link"] .cleanup-commands,
-#brandWorkspace[data-source="link"] .cleanup-processed-result{display:none!important}
+#brandWorkspace[data-source="link"] #brandQuick .cleanup-video-shell,
+#brandWorkspace[data-source="link"] #brandQuick .cleanup-seek,
+#brandWorkspace[data-source="link"] #brandQuick .cleanup-preview-controls,
+#brandWorkspace[data-source="link"] #brandQuick .cleanup-commands,
+#brandWorkspace[data-source="link"] #brandQuick .cleanup-processed-result{display:none!important}
 .pipeline-progress-actions{display:flex;align-items:center;gap:15px;flex-wrap:wrap;margin-top:22px}
 .pipeline-progress-actions button{border:1px solid #4c6354;background:#223229;color:#dcebd6;
  border-radius:8px;padding:10px 13px;font-size:11px;font-weight:800}
@@ -675,3 +675,34 @@ padding:9px 12px;background:#1e2227;color:#ebd5b6;margin:10px 0}
  .nav-link{width:auto;gap:0;padding:11px 9px;min-width:44px}
  .nav-link #navCount{margin-left:5px}
 }
+
+/* Processing, delivery, and optional per-video review. */
+.studio-readiness{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:13px 28px;border-bottom:1px solid #293b3d;background:#121b21;font-size:12px;color:#b5c8ce}
+.studio-readiness strong{color:#e2eddf}.studio-readiness button{margin-left:auto}
+.workflow-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0}
+.workflow-actions button,.studio-readiness button,.preset-save-row button,.caption-pagination button,.job-review-editor .section-top button,.quality-findings button{border:1px solid #4e6253;border-radius:8px;background:#243229;color:#e1eddc;padding:10px 13px;font-size:12px;font-weight:750}
+.workflow-actions button:hover,.preset-save-row button:hover{border-color:var(--lime)}
+.automatic-delivery{border:1px solid #405943;border-radius:14px;background:#18251e;padding:18px 20px;margin:22px 0}
+.automatic-delivery strong{font-size:16px;color:#eaf6e3}.automatic-delivery p,.automatic-delivery small,.workflow-help{font-size:12px;line-height:1.7;color:#b5c8bd;margin:7px 0}.automatic-delivery label{display:flex;gap:8px;align-items:center;color:#d8e9d2;font-size:12px}
+.automatic-delivery [hidden],.pipeline-progress-actions [hidden],.workflow-actions [hidden]{display:none!important}
+.channel-presets{border:1px solid #40504e;border-radius:12px;background:#17232a;padding:16px;margin-bottom:20px}.channel-presets p{font-size:11px;line-height:1.6;color:#a9c1ba;margin:9px 0 0}.channel-presets>label:last-of-type{display:flex;align-items:center;gap:8px;font-size:11px}
+.preset-save-row{display:flex;gap:8px;margin:10px 0}.preset-save-row input{min-width:0;flex:1}.preset-save-row button{flex-shrink:0}
+.channel-presets input[type=text],.channel-presets input:not([type]),.brand-show-style textarea,.job-review-editor input,.job-review-editor textarea,.mask-timing-list input{padding:9px;border:1px solid #40565e;border-radius:6px;background:#0f1920;color:#e4eeed;max-width:100%;font:inherit}
+.brand-show-style textarea{display:block;width:100%;resize:vertical}.workflow-checkbox{display:flex!important;align-items:flex-start;gap:9px;font-size:12px!important;line-height:1.6!important;margin:13px 0!important}.workflow-checkbox input{margin-top:4px;flex-shrink:0}
+.cleanup-file-choice{display:block;font-size:12px;color:#d8e4de;margin:10px 0}.cleanup-file-choice select{margin-top:7px;width:100%}.mask-timing-list{display:grid;gap:8px;margin:12px 0}.mask-timing-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;border:1px solid #364b49;border-radius:8px;background:#142229;padding:9px;font-size:11px;color:#c2d7ce}.mask-timing-row input[type=number]{width:85px;font-size:11px;padding:6px}.mask-timing-row label{display:flex;gap:5px;align-items:center;margin:0;font-size:11px}.mask-timing-row button{margin-left:auto;background:#35262a;border:1px solid #735057;color:#f4c6c6;border-radius:5px;padding:5px 8px}
+.job-review-editor{margin:24px 0;padding:24px}.job-review-editor .section-top{align-items:flex-start;gap:16px}.job-review-editor h2{margin:8px 0}.job-review-editor p{font-size:12px;line-height:1.7;color:#aec5c5}.job-review-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;margin-top:20px}.job-review-grid>div{min-width:0}.job-review-editor .cleanup-video-shell{position:relative;min-height:160px;background:#090f14;overflow:hidden;aspect-ratio:16/9}.job-review-editor video{width:100%;height:100%;object-fit:contain;display:block}.job-review-editor .cleanup-draw-layer{position:absolute;inset:0;touch-action:none}.job-review-editor .cleanup-box{pointer-events:none}.job-review-editor .cleanup-comparison{margin:16px 0}
+.caption-proofreading h3{margin:0;font-size:17px}.caption-cue-rows{display:grid;gap:9px;max-height:560px;overflow:auto;padding:3px}.caption-cue{border:1px solid #334b4e;background:#132027;border-radius:8px;padding:10px}.caption-cue-times{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:#b9cfca}.caption-cue-times label{display:flex;gap:4px;align-items:center}.caption-cue-times input{width:83px;font-size:11px;padding:6px}.caption-cue textarea{display:block;width:100%;resize:vertical;margin-top:8px;min-height:55px;font-size:12px;line-height:1.6}.caption-cue button{background:none;color:#d5b8b8;border:none;margin-left:auto;padding:6px}.caption-pagination{display:flex;gap:12px;justify-content:space-between;align-items:center;margin-top:10px;font-size:11px}.caption-pagination button{font-size:11px;padding:8px 10px}
+.quality-findings{display:grid;gap:9px;margin-top:12px}.quality-finding{padding:10px 12px;border-radius:9px;border:1px solid #685e42;background:#28271f}.quality-finding p{margin:5px 0;font-size:12px;line-height:1.65}.quality-finding button{font-size:11px;padding:6px 9px}.quality-finding .quality-frames{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:9px}.quality-frames img{width:100%;border-radius:5px}.quality-frames figure{margin:0;font-size:10px}.quality-frames figcaption{margin:4px 0;color:#c1cbbd}
+#qualityApprovalStatus,#jobReviewStatus{font-size:12px;line-height:1.6;color:#bacfbf}.job-review-editor .primary-small-btn{background:var(--lime);color:#162113}.pipeline-progress-actions label{font-size:12px;color:#b9cccb}.pipeline-progress-actions input[type=file]{max-width:240px;font-size:11px}
+@media(max-width:900px){.job-review-grid{grid-template-columns:1fr}.job-review-editor{padding:17px}.studio-readiness{padding:12px 18px}.caption-cue-rows{max-height:430px}}
+@media(max-width:500px){.automatic-delivery{padding:15px}.preset-save-row{flex-wrap:wrap}.preset-save-row input{flex-basis:100%;width:100%}.workflow-actions button{flex:1;min-width:125px}.studio-readiness{font-size:11px;gap:7px}.studio-readiness span{flex-basis:100%}.studio-readiness button{margin-left:0}.job-review-editor .section-top{flex-direction:column}.mask-timing-row input[type=number]{width:70px}}
+.review-settings{display:flex;gap:14px;flex-wrap:wrap;padding:13px;background:#15251f;border:1px solid #365345;border-radius:9px;margin-top:16px}.review-settings label{display:flex;gap:7px;align-items:center;font-size:12px;color:#c7d9ca}.review-settings select{background:#102018;border:1px solid #4e6253;color:#e3ebdf;border-radius:5px;padding:7px}
+.review-settings input[type=number]{width:74px;padding:7px}.review-settings .workflow-help{flex-basis:100%;margin:0}
+.job-review-editor .cleanup-video-shell{min-height:0;max-height:none}
+.review-candidates{margin:18px 0}.review-candidates h3{font-size:16px;margin:0}.review-candidate{padding:12px;margin:10px 0;border:1px solid #36545c;background:#14242c;border-radius:9px;font-size:12px}.review-candidate.selected{border-color:#71d5fa}.review-candidate p{margin:7px 0}.review-candidate .workflow-actions{margin:9px 0 0}.review-candidate .candidate-help{font-size:11px;color:#e2c68f}.candidate-times{display:flex;gap:10px;flex-wrap:wrap}.candidate-times label{display:flex;gap:6px;align-items:center;font-size:11px}.candidate-times input{width:86px;padding:6px}
+.converter-mode-choice{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:24px 0}.converter-mode-choice button{text-align:left;padding:17px 20px;border:1px solid #3a5146;border-radius:12px;background:#14201c;color:#d6e6d2;min-width:0}.converter-mode-choice button.active{border-color:var(--lime);background:#24351e;box-shadow:0 0 0 1px #bdf87720}.converter-mode-choice strong{display:block;font-size:16px;margin-bottom:6px}.converter-mode-choice span{display:block;font-size:12px;line-height:1.6;color:#b0c4b8}.converter-mode-choice button:hover{border-color:#a1c67f}
+@media(max-width:600px){.converter-mode-choice{grid-template-columns:1fr}.converter-mode-choice button{padding:15px 17px}.converter-mode-choice strong{font-size:15px}}
+.result-actions [hidden]{display:none!important}.result-actions #regenerateResult{font:inherit;font-size:12px;border:1px solid #48614c;border-radius:8px;padding:11px 13px;background:#203127;color:#e0edd8}.result-actions #resultRetryUploadLabel{font-size:11px;color:#c1d5c3}.result-actions input[type=file]{max-width:220px;font-size:11px}
+.job-review-editor h2,.automatic-delivery p,.automatic-delivery small{overflow-wrap:anywhere}
+body.reviewing-job #results,body.reviewing-job #activePanel{display:none!important}.job-review-editor .section-top>div{display:block;min-width:0;flex:1}.job-review-editor .section-top h2{font-size:23px;line-height:1.3;margin:10px 0}.job-review-editor .section-top p{margin:6px 0}.job-review-editor .workflow-actions .primary-small-btn{height:auto;min-height:42px;white-space:normal;line-height:1.5;flex:0 1 auto;max-width:100%;padding:11px 16px}
+@media(max-width:500px){.job-review-editor .workflow-actions .primary-small-btn{width:100%;flex-basis:100%}.job-review-editor .section-top h2{font-size:21px}}

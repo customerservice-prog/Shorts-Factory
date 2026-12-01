@@ -46,12 +46,57 @@ def merge_text_observations(observations):
                 match = cluster
                 break
         if match is None:
-            clusters.append({"box": dict(box), "frames": {frame_id}, "confidence": confidence})
+            clusters.append({"box": dict(box), "frames": {frame_id}, "confidence": confidence,
+                             "observations": {frame_id: dict(box)}})
         else:
             match["box"] = rectangle_union([match["box"], box])
             match["frames"].add(frame_id)
             match["confidence"] = max(match["confidence"], confidence)
+            match["observations"][frame_id] = rectangle_union(
+                [match["observations"][frame_id], box]) if frame_id in match["observations"] else dict(box)
     return clusters
+
+
+def timed_candidate_regions(candidate, sample_times, duration):
+    """Map observed positions to local time windows, never across absent samples.
+
+    Boundaries halfway between samples are estimates, not exact scene cuts.
+    A changing position gets a separate rectangle rather than erasing the whole
+    trail. Identical neighbouring rectangles are compacted into one interval.
+    """
+    ordered = sorted((stamp, index) for index, stamp in enumerate(sample_times))
+    regions = []
+    observations = candidate.get("observations") or {}
+    for index, (stamp, frame_id) in enumerate(ordered):
+        if frame_id not in candidate["frames"]:
+            continue
+        start = 0 if index == 0 else (ordered[index - 1][0] + stamp) / 2
+        end = duration if index + 1 == len(ordered) else (stamp + ordered[index + 1][0]) / 2
+        if end - start < .01:
+            continue
+        box = observations.get(frame_id, candidate.get("box", candidate))
+        geometry = {key: round(box[key], 2) for key in ("x", "y", "w", "h")}
+        previous = regions[-1] if regions else None
+        # A stationary caption line often produces alternating partial-word
+        # OCR boxes. Compact its common baseline and left/right/centre anchor;
+        # otherwise an hour's identical footer creates dozens of costly FFmpeg
+        # branches. Actual displaced positions and absent samples remain split.
+        stationary_text = False
+        if previous and candidate.get("type") == "text":
+            same_baseline = abs(previous["y"] + previous["h"] - geometry["y"] - geometry["h"]) < 1.5
+            height_close = abs(previous["h"] - geometry["h"]) < 3
+            overlap = intersection_area(previous, geometry) / max(1, min(
+                previous["w"] * previous["h"], geometry["w"] * geometry["h"]))
+            anchors = (abs(previous["x"] - geometry["x"]),
+                       abs(previous["x"] + previous["w"] - geometry["x"] - geometry["w"]),
+                       abs(previous["x"] + previous["w"] / 2 - geometry["x"] - geometry["w"] / 2))
+            stationary_text = same_baseline and height_close and overlap >= .72 and min(anchors) < 2
+        if (previous and abs(previous["end"] - start) < .005 and (stationary_text or
+                all(abs(previous[key] - geometry[key]) < .8 for key in ("x", "y", "w", "h")))):
+            previous.update(rectangle_union([previous, geometry]), end=round(end, 3))
+        else:
+            regions.append({**geometry, "start": round(start, 3), "end": round(end, 3)})
+    return regions
 
 
 def _components(binary):
@@ -115,7 +160,12 @@ def _persistent_group(images, frame_ids):
         if not (w >= 5 and h >= 5 and w <= width * .38 and h <= height * .25
                 and .0008 <= area <= .085 and .18 <= w / h <= 10):
             continue
-        peripheral = left < width * .23 or right > width * .77 or top < height * .22 or bottom > height * .68
+        # A stable object in the top band can be ordinary scene content (charts,
+        # signs or a person's clothing). Unattended bitmap removal needs both a
+        # horizontal edge and a vertical edge: genuine corner-overlay evidence.
+        # Other shapes remain timestamped review candidates, not erased pixels.
+        peripheral = ((left < width * .18 or right > width * .82) and
+                      (top < height * .22 or bottom > height * .80))
         pad = max(5, round(min(width, height) * .025))
         outer = (max(0, left - pad), max(0, top - pad), min(width, right + pad), min(height, bottom + pad))
         inner_area = w * h
@@ -144,24 +194,32 @@ def persistent_graphic_regions(frame_paths, frame_times):
     A static scene alone is insufficient evidence. It is retained for review,
     as are plausible graphics without sufficient changing surrounding pixels.
     """
-    ordered = sorted(zip(frame_times, frame_paths))
+    ordered = sorted((stamp, index, path) for index, (stamp, path) in enumerate(zip(frame_times, frame_paths)))
     images = []
-    for _, path in ordered:
+    original_ids = []
+    for _, original_id, path in ordered:
         with Image.open(path) as image:
             converted = image.convert("RGB")
             converted.thumbnail((480, 480), Image.Resampling.LANCZOS)
             images.append(converted.copy())
+            original_ids.append(original_id)
     if len(images) < 3 or any(image.size != images[0].size for image in images):
         return [], []
     groups = [list(range(len(images))) ]
     if len(images) >= 9:
         groups.extend([list(range(start, min(len(images), start + math.ceil(len(images) / 3))))
                        for start in range(0, len(images), math.ceil(len(images) / 3))])
+    # Local evidence catches a badge that appears for only part of a recording
+    # or moves to a different corner; broad whole-video stability alone missed
+    # these. Cap comparisons for hour-long sources.
+    if len(images) >= 6:
+        stride = max(1, math.ceil((len(images) - 2) / 16))
+        groups.extend([list(range(start, start + 3)) for start in range(0, len(images) - 2, stride)])
     combined = []
     for ids in groups:
         if len(ids) < 3:
             continue
-        for candidate in _persistent_group([images[index] for index in ids], ids):
+        for candidate in _persistent_group([images[index] for index in ids], [original_ids[index] for index in ids]):
             previous = next((item for item in combined if intersection_area(item, candidate)
                              >= .35 * min(item["w"] * item["h"], candidate["w"] * candidate["h"])), None)
             if previous:

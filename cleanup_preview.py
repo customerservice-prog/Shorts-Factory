@@ -5,21 +5,26 @@ frame is an illustrative sample, not proof that overlays are removed for the
 entire video, or that previously obscured pixels were genuinely reconstructed.
 """
 from io import BytesIO
+import math
 from pathlib import Path
 import subprocess
 import tempfile
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from overlay_cleanup import normalize_masks
+from overlay_cleanup import mask_active, normalize_masks
 from cleanup_render import cleanup_filter_graph, validate_cleanup_mode
 from brand_only import POSITIONS
 
 
 def preview_frame(frame_bytes, masks, logo=None, *, position="top_right",
                   logo_size=24, logo_opacity=100,
-                  crop_top=0, crop_bottom=0, cleanup_mode="deep"):
-    masks = normalize_masks(masks)
+                  crop_top=0, crop_bottom=0, cleanup_mode="deep", timestamp=0):
+    timestamp = float(timestamp)
+    if not math.isfinite(timestamp) or not 0 <= timestamp <= 14400:
+        raise ValueError("Preview timestamp is outside the video limit")
+    masks = [{key: mask[key] for key in ("x", "y", "w", "h")}
+             for mask in normalize_masks(masks) if mask_active(mask, timestamp)]
     validate_cleanup_mode(cleanup_mode)
     if not isinstance(frame_bytes, bytes) or not 0 < len(frame_bytes) <= 5_000_000:
         raise ValueError("Preview frame must be a JPEG or PNG smaller than 5 MB")

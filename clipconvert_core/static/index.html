@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=optional">
   <link rel="stylesheet" href="/assets/site.css?v=20261130-confirmed-save">
-  <script defer src="/assets/main.js?v=20261201-hour-support"></script>
+  <script defer src="/assets/main.js?v=20261201-three-hour-conversion"></script>
 </head>
 <body class="premium-ui">
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div><div class="ambient ambient-c" aria-hidden="true"></div>
@@ -44,7 +44,7 @@
           <h1>Your media. Your format.<br><span class="gradient-text">Made effortless.</span></h1>
           <p class="hero-description">Your videos, the way you want them. Convert authorized media to high-quality MP3 or MP4 in a simple, beautifully fast workflow.</p>
           <div class="converter-card">
-            <div class="card-heading"><div><div class="card-kicker">YOUR CONVERSION STUDIO</div><h2>Convert a YouTube or Facebook video</h2></div><div class="card-trust"><span class="trust-chip"><span aria-hidden="true">ϟ</span> Fast</span><span class="trust-chip"><span aria-hidden="true">✧</span> Best quality</span><span class="trust-chip"><span aria-hidden="true">◇</span> HTTPS</span></div></div>
+            <div class="card-heading"><div><div class="card-kicker">CONVERT ONLY</div><h2>Save MP3 audio or MP4 video</h2><p class="source-hint" id="conversionDurationHint">Full recordings up to 3 hours. Conversion keeps the original media without adding a channel logo, captions, or cleanup.</p></div><div class="card-trust"><span class="trust-chip"><span aria-hidden="true">ϟ</span> Fast</span><span class="trust-chip"><span aria-hidden="true">✧</span> Best quality</span><span class="trust-chip"><span aria-hidden="true">◇</span> HTTPS</span></div></div>
             <form id="convertForm" novalidate>
               <div class="source-tabs" role="group" aria-label="Choose source">
                 <button id="youtubeSourceButton" type="button" class="source-tab active" aria-pressed="true">↗ Single link</button>
@@ -74,14 +74,15 @@
                   <span class="upload-symbol" aria-hidden="true">↑</span>
                   <strong id="uploadFileName">Choose a file from your device</strong>
                   <span>MP4, MOV, WEBM, MKV, MP3, M4A, WAV, FLAC, OGG or AAC</span>
-                  <span>Maximum 100 MB · File stays private and is deleted automatically</span>
+                  <span id="uploadSizeLimit">Loading the file size limit…</span>
                 </label>
                 <input id="uploadInput" type="file" accept="video/*,audio/*,.m4a,.flac,.mkv,.aac" class="visually-hidden">
-                <p class="source-hint">For videos over 100 MB, including hour-long recordings, <a id="studioUploadLink" href="../#brandQuick" target="_top">open the full-video uploader in Shorts Factory</a>.</p>
+                <p class="source-hint">Large files upload in small resumable parts. Available processing space may limit the source size and output quality. Converted copies are removed after a successful save is confirmed.</p>
               </div>
               <div class="format-row"><div><div class="field-label">Output format</div><div class="format-buttons" role="group" aria-label="Output format"><button class="format-option selected" type="button" data-format="mp3" aria-pressed="true"><span class="format-symbol">♫</span> MP3 <span class="option-caption">Audio</span></button><button class="format-option" type="button" data-format="mp4" aria-pressed="false"><span class="format-symbol">▣</span> MP4 <span class="option-caption">Video</span></button></div></div><div class="quality-wrap"><label for="quality" class="field-label">Quality</label><select id="quality" name="quality"><option value="0" selected>★ Best available (Auto)</option><option value="320">320 kbps</option><option value="192">192 kbps</option><option value="128">128 kbps</option></select></div></div>
               <label class="permission-check"><input type="checkbox" id="rightsCheck"><span>I own this content or have permission to download it.</span></label>
               <div class="form-error" id="formError" role="alert" hidden></div>
+              <p class="source-hint" id="uploadProgress" role="status" hidden></p><button id="cancelUpload" type="button" class="fallback-button" hidden>Cancel upload</button>
               <p class="source-hint" id="youtubeHint">Some YouTube and Facebook videos may be restricted on cloud servers. If a link is unavailable, use a media file you have permission to convert.</p>
               <button class="convert-button" id="convertButton" type="submit"><span>Convert now</span><span class="convert-arrow" aria-hidden="true">↗</span></button>
               <div class="form-footnote"><span><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m4 10 4 4 8-8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg> No account</span><span>✦ Free to use</span><span>♧ Mobile friendly</span></div>

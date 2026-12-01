@@ -14,19 +14,31 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .durable import StateStore, database_path
 from .config import getenv as _env
-from .source_planning import apply_plan, check_download_space, plan_source, positive, verify_complete_media
+from .source_planning import (apply_plan, audio_extent, check_download_space, has_video,
+                              plan_source, positive, verify_complete_media)
+from .audio_planning import audio_output_bytes, plan_audio_source, apply_audio_plan
+from processing_capacity import (processing_slot, capacity_status, input_allocation,
+                                 CapacityBusy, InsufficientInputSpace)
+import video_uploads
 
 ROOT=Path(__file__).resolve().parent
 MEDIA=Path(_env("MEDIA_DIR","/tmp/converter-media")); MEDIA.mkdir(parents=True,exist_ok=True)
 MAX_ACTIVE=max(1,int(_env("MAX_ACTIVE_JOBS","2")))
 FILE_LIMIT=max(10,int(_env("MAX_FILE_MB","4096")))*1024*1024
 TTL=max(300,int(_env("FILE_TTL_SECONDS","3600")))
+# TTL applies to disposable metadata/residue, never to an unsaved ready video.
+DOWNLOAD_RECEIPT_TTL=max(3600,int(_env("DOWNLOAD_RECEIPT_TTL_SECONDS","86400")))
 MAX_UPLOAD_BYTES=max(5,int(_env("MAX_UPLOAD_MB","100")))*1024*1024
+MAX_CHUNK_UPLOAD_BYTES=max(MAX_UPLOAD_BYTES,int(_env("MAX_CHUNK_UPLOAD_MB","8192"))*1024*1024)
 UPLOAD_EXTENSIONS={".mp4",".mov",".m4v",".webm",".mkv",".mp3",".m4a",".wav",".flac",".ogg",".aac"}
 ID=re.compile(r"^[A-Za-z0-9_-]{11}$")
 HOSTS={"youtube.com","www.youtube.com","m.youtube.com","music.youtube.com","youtube-nocookie.com","www.youtube-nocookie.com","youtu.be","www.youtu.be"}
 FACEBOOK_HOSTS={"facebook.com","www.facebook.com","m.facebook.com","web.facebook.com","fb.watch","www.fb.watch"}
 DURATION_LIMIT={"mp3":14400,"mp4":14400}
+# The studio's existing source limit above is also read by link_pipeline.
+# Convert-only has its own explicitly advertised three-hour boundary.
+CONVERT_DURATION_LIMIT={"mp3":10800,"mp4":10800}
+DURATION_PADDING_SECONDS=2
 QUALITIES={"mp3":(0,128,192,320),"mp4":(0,360,720,1080,1440,2160)}
 STORE=StateStore(database_path(MEDIA))
 jobs=STORE.load("job")
@@ -43,7 +55,6 @@ MIN_FREE_MB=max(100,int(_env("MIN_FREE_MB","200")))
 # Reserve room to merge high-resolution MP4 files before starting another one.
 BATCH_MP4_WORKSPACE_MB=max(MIN_FREE_MB+300,int(_env("BATCH_MP4_WORKSPACE_MB","1200")))
 MAX_BATCH_LINKS=min(100,max(2,int(_env("MAX_BATCH_LINKS","100"))))
-conversion_slots=threading.BoundedSemaphore(MAX_ACTIVE)
 active_processes={}
 transfer_refs=defaultdict(int)
 completed_transfers=set()
@@ -232,7 +243,8 @@ def receipt_targets(ids):
             try:save_job(jid,True)
             except (OSError,sqlite3.OperationalError):
                 log.warning("Could not persist download generation")
-        targets[jid]={"generation":job["media_generation"],"bytes":media.stat().st_size}
+        stat=media.stat()
+        targets[jid]={"generation":job["media_generation"],"bytes":stat.st_size,"mtime_ns":stat.st_mtime_ns}
     return targets
 
 
@@ -265,13 +277,26 @@ def start_download_receipt(ids,route,token=None):
         return token
 
 
-def finish_download_receipt(token,complete,byte_count):
+def finish_download_receipt(token,complete,byte_count,*,span=None,total=None):
     with mutex:
         key=receipt_key(token)
         record=download_receipts.get(key)
         if not record or record.get("status")!="streaming":return
-        record.update(status="complete" if complete else "pending",
-                      bytes=byte_count if complete else None)
+        if total is None:
+            record.update(status="complete" if complete else "pending",
+                          bytes=byte_count if complete else None)
+        else:
+            intervals=list(record.get("spans") or [])
+            if complete and span and byte_count==span[1]-span[0]+1:
+                intervals.append(list(span))
+            merged=[]
+            for start,end in sorted(intervals):
+                if merged and start<=merged[-1][1]+1:
+                    merged[-1][1]=max(merged[-1][1],end)
+                else:merged.append([start,end])
+            covered=merged==[[0,total-1]]
+            record.update(spans=merged,status="complete" if covered else "pending",
+                          bytes=total if covered else None)
         persist_download_receipt(key,record)
 
 
@@ -339,37 +364,64 @@ def finish_downloads(ids,completed):
         if not restarted:
             resume_waiting_batch()
 
-def stream_file_after_download(path,filename,media_type,jid,batch_id=None,receipt=None):
+def download_range(value,size):
+    """Parse one HTTP byte range; malformed/multiple ranges never certify bytes."""
+    if not value:return 0,size-1,False
+    match=re.fullmatch(r"bytes=(\d{0,20})-(\d{0,20})",value.strip())
+    if not match or not any(match.groups()):
+        raise HTTPException(416,"Choose one valid file range.",headers={"Content-Range":f"bytes */{size}"})
+    first,last=match.groups()
+    if first:
+        start=int(first); end=min(size-1,int(last)) if last else size-1
+    else:
+        suffix=int(last)
+        start=max(0,size-suffix); end=size-1
+    if start<0 or start>=size or end<start:
+        raise HTTPException(416,"This file range is unavailable.",headers={"Content-Range":f"bytes */{size}"})
+    return start,end,True
+
+
+def stream_file_after_download(path,filename,media_type,jid,batch_id=None,receipt=None,range_header=None):
     """Stream media; delete only after its completed-save receipt is confirmed."""
-    size=path.stat().st_size
-    if batch_id:begin_batch_transfer(batch_id,"manual")
-    try:token=start_download_receipt([jid],"/api/download/"+jid,receipt)
-    except Exception:
-        if batch_id:end_batch_transfer(batch_id)
-        raise
-    reserve_downloads([jid])
+    with mutex:
+        try:size=path.stat().st_size
+        except FileNotFoundError as exc:
+            raise HTTPException(404,"This converted file is no longer available.") from exc
+        start,end,partial=download_range(range_header,size)
+        length=end-start+1
+        if batch_id:begin_batch_transfer(batch_id,"manual")
+        try:token=start_download_receipt([jid],"/api/download/"+jid,receipt)
+        except Exception:
+            if batch_id:end_batch_transfer(batch_id)
+            raise
+        # Another receipt must not confirm deletion between validation and
+        # registering this reader, including a resumed range request.
+        reserve_downloads([jid])
     complete=False
     byte_count=0
     def content():
         nonlocal complete,byte_count
         with path.open("rb") as src:
-            while True:
-                part=src.read(1024*1024)
-                if not part:
-                    complete=True
-                    break
+            src.seek(start)
+            while byte_count<length:
+                part=src.read(min(1024*1024,length-byte_count))
+                if not part:break
                 byte_count+=len(part)
                 yield part
+            complete=byte_count==length
     def finish(sent):
         with mutex:
             try:finish_downloads([jid],False)
             finally:
                 if batch_id:end_batch_transfer(batch_id)
-            finish_download_receipt(token,sent and complete and byte_count==size,byte_count)
+            finish_download_receipt(token,sent and complete and byte_count==length,byte_count,
+                                    span=(start,end),total=size)
+    headers={"Content-Disposition":'attachment; filename="'+filename+'"',
+             "X-ClipConvert-Receipt":token,"X-ClipConvert-Confirm":"/api/downloads/confirm",
+             "Content-Length":str(length),"Cache-Control":"no-store","Accept-Ranges":"bytes"}
+    if partial:headers["Content-Range"]=f"bytes {start}-{end}/{size}"
     return DownloadStreamingResponse(content(),finish=finish,media_type=media_type,
-        headers={"Content-Disposition":'attachment; filename="'+filename+'"',
-                 "X-ClipConvert-Receipt":token,"X-ClipConvert-Confirm":"/api/downloads/confirm",
-                 "Content-Length":str(size),"Cache-Control":"no-store"})
+        status_code=206 if partial else 200,headers=headers)
 
 def save_job(jid,force=False):
     job=jobs.get(jid)
@@ -458,13 +510,44 @@ def cleanup():
     reclaim_unused_archives()
     now=time.time()
     with mutex:
-        expired=[k for k,j in jobs.items() if j["state"] in ("ready","downloaded","error","cancelled") and now-j.get("ended",now)>TTL
+        # Resume an explicitly confirmed save before treating a partly removed
+        # batch as missing media. Transport completion alone never sets this.
+        for key,record in list(download_receipts.items()):
+            if record.get("cleanup_authorized") and record.get("status")=="complete":
+                try:cleanup_saved_receipt(key,record)
+                except HTTPException:
+                    pass  # A current transfer/new generation must be retained.
+        # A finished file belongs to the user until its successful-save receipt
+        # is confirmed. Only missing-file records can leave the ready state
+        # during maintenance; otherwise a timed sweep could erase an only copy.
+        for jid,job in jobs.items():
+            if job.get("state")!="ready" or transfer_refs.get(jid):
+                continue
+            try:
+                path=Path(job.get("file") or "")
+                available=bool(job.get("file")) and path.is_file() and not path.is_symlink()
+            except OSError:
+                continue  # A temporarily unreadable volume is not a deletion.
+            if not available:
+                job.update(state="error",file=None,error="The converted file is no longer available. Please convert it again.",
+                           message="Video file unavailable",retryable=bool(job.get("video_id")),ended=now)
+                try:save_job(jid,True)
+                except (OSError,sqlite3.OperationalError):
+                    log.warning("Could not persist missing converted-file metadata")
+        ready_batches={j["batch_id"] for j in jobs.values()
+                       if j.get("state")=="ready" and j.get("batch_id")}
+        cleanup_targets={jid for record in download_receipts.values() if record.get("cleanup_authorized")
+                         for jid in record.get("jobs",{})}
+        expired=[k for k,j in jobs.items() if j["state"] in ("downloaded","error","cancelled") and now-(j.get("ended") or now)>TTL
             and not transfer_refs.get(k)
+            and k not in cleanup_targets
+            and j.get("batch_id") not in ready_batches
             and not (j.get("batch_id") in batches and (
                 batches[j["batch_id"]].get("state") in ("working","stopping") or
-                now-batches[j["batch_id"]].get("ended",now)<=TTL))]
+                now-(batches[j["batch_id"]].get("ended") or now)<=TTL))]
         expired_batches=[bid for bid,b in batches.items()
-            if b["state"] in ("complete","partial","failed","stopped") and now-b.get("ended",now)>TTL
+            if b["state"] in ("complete","partial","failed","stopped") and now-(b.get("ended") or now)>TTL
+            and bid not in ready_batches
             and not any(transfer_refs.get(jid) for jid in b.get("job_ids",[]))]
         # Free expired files FIRST: SQLite writes cannot succeed on a full disk.
         for k in expired:
@@ -483,7 +566,8 @@ def cleanup():
             batches.pop(bid,None)
             STORE.drop("batch",bid)
         for key,record in list(download_receipts.items()):
-            if now-record.get("created",now)>TTL and record.get("status")!="streaming":
+            if (now-record.get("created",now)>DOWNLOAD_RECEIPT_TTL
+                    and record.get("status")!="streaming" and not record.get("cleanup_authorized")):
                 download_receipts.pop(key,None)
                 STORE.drop("download_receipt",key)
         for bucket in (contact_quota,):
@@ -551,34 +635,6 @@ def restore_jobs():
         threading.Thread(target=convert_batch,args=(bid,),daemon=True).start()
 
 
-def purge_previously_saved_media_once():
-    """One-time owner-authorized cleanup of pre-existing completed downloads.
-
-    Never touch files belonging to an actively processing batch. Keep job
-    metadata (marked downloaded), so historical progress isn't lost.
-    """
-    if _env("PURGE_PREVIOUS_READY_ONCE")!="1":
-        return
-    marker=MEDIA/".legacy-ready-purged-20261110"
-    if marker.exists():
-        return
-    with mutex:
-        for jid,job in list(jobs.items()):
-            if job.get("state")!="ready" or transfer_refs.get(jid):
-                continue
-            batch=batches.get(job.get("batch_id"))
-            if batch and batch.get("state")=="working":
-                continue
-            shutil.rmtree(MEDIA/jid,ignore_errors=True)
-            job.update(state="downloaded",file=None,
-                       message="Previously saved · server copy deleted",
-                       ended=time.time())
-            try:
-                save_job(jid,True)
-            except (OSError,sqlite3.OperationalError):
-                log.warning("Could not persist purged legacy media")
-    marker.touch()
-
 def reclaim_interrupted_video_parts():
     """Only remove non-completed YouTube job fragments after a process restart.
 
@@ -593,7 +649,6 @@ def reclaim_interrupted_video_parts():
 
 @app.on_event("startup")
 def resume_persistent_jobs():
-    purge_previously_saved_media_once()
     reclaim_interrupted_video_parts()
     try:
         cleanup()
@@ -723,7 +778,69 @@ def mp4_audio_info(path:Path)->dict:
     return audio
 
 
-def ensure_mp4_audio(path:Path)->dict:
+def conversion_timeout(duration:float)->int:
+    return max(300,min(21600,int(duration*5)))
+
+
+def run_conversion_ffmpeg(command:list[str],output:Path,duration:float,*,jid:str|None=None,
+                          byte_limit:int=FILE_LIMIT,progress_start:int=15,progress_span:int=80)->None:
+    """Bound long conversion work and register every encoder for cancellation."""
+    errors=[]
+    timed_out=threading.Event()
+    with subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                          text=True,bufsize=1) as process:
+        if jid:
+            with mutex:
+                active_processes[jid]=process
+        def deadline():
+            timed_out.set()
+            if process.poll() is None:process.kill()
+        timer=threading.Timer(conversion_timeout(duration),deadline)
+        timer.daemon=True
+        timer.start()
+        try:
+            if jid:require_running(jid)
+            for line in process.stdout:
+                if jid:require_running(jid)
+                line=line.strip()
+                if line.startswith(("out_time_us=","out_time_ms=")):
+                    try:
+                        seconds=float(line.split("=",1)[1])/1_000_000
+                        if jid:change(jid,progress=min(98,progress_start+int(progress_span*seconds/duration)))
+                    except (ValueError,ZeroDivisionError):
+                        pass
+                elif line and len(errors)<20:
+                    errors.append(line[:250])
+                if output.exists() and output.stat().st_size>byte_limit:
+                    raise ValueError("Converted file exceeds the available storage or maximum size. Save finished videos and retry.")
+            code=process.wait()
+        finally:
+            timer.cancel()
+            if process.poll() is None:process.kill()
+            if jid:
+                with mutex:
+                    if active_processes.get(jid) is process:active_processes.pop(jid,None)
+    if jid:require_running(jid)
+    if timed_out.is_set():
+        raise ValueError("This conversion took too long. Try a lower resolution or a smaller source file.")
+    if code or not output.is_file() or output.stat().st_size<1024:
+        log.warning("Media conversion failed: %s"," | ".join(errors)[-1000:])
+        raise ValueError("FFmpeg could not convert this file. Check the media or try another format.")
+    if output.stat().st_size>byte_limit:
+        raise ValueError("Converted file exceeds the available storage or maximum size. Save finished videos and retry.")
+
+
+def inspect_audio_extent(path:Path)->dict|None:
+    probe=subprocess.run(["ffprobe","-v","error","-show_entries",
+        "format=duration,start_time:stream=codec_type,duration,start_time,duration_ts,time_base",
+        "-of","json",str(path)],capture_output=True,text=True,timeout=30,check=False)
+    if probe.returncode:
+        raise ValueError("The original audio duration could not be inspected.")
+    return audio_extent(json.loads(probe.stdout))
+
+
+def ensure_mp4_audio(path:Path,*,duration:float|None=None,jid:str|None=None,
+                     expected_audio_end:float|None=None)->dict:
     """Make MP4 sound widely compatible without recompressing the video.
 
     YouTube's highest-quality audio is frequently Opus. Opus in an MP4
@@ -734,18 +851,28 @@ def ensure_mp4_audio(path:Path)->dict:
     codec=audio.get("codec_name")
     channels=int(audio.get("channels") or 0)
     if codec!="aac" or channels>2:
+        if duration is None:
+            metadata=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration",
+                "-of","json",str(path)],capture_output=True,text=True,timeout=30,check=False)
+            duration=positive(json.loads(metadata.stdout).get("format",{}).get("duration"))
+        if not duration:raise ValueError("The complete audio duration could not be verified.")
+        if expected_audio_end is None:
+            extent=inspect_audio_extent(path)
+            expected_audio_end=extent["end"] if extent else None
+        budget=min(FILE_LIMIT,shutil.disk_usage(path.parent).free-MIN_FREE_MB*1048576)
+        # Re-muxing keeps the original until the complete compatible copy has
+        # been verified. Account for new AAC bytes as well as retained video.
+        if path.stat().st_size+audio_output_bytes(duration,256)>budget:
+            raise ValueError("Not enough temporary storage to preserve the full MP4 while repairing its audio. Save finished videos and retry.")
         temp=path.with_name(path.stem+"-aac"+path.suffix)
         try:
             command=["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y",
+                     "-nostats","-progress","pipe:1",
                      "-i",str(path),"-map","0:v:0","-map","0:a:0",
                      "-c:v","copy","-c:a","aac","-b:a","256k","-ar","48000",
-                     "-ac","2","-movflags","+faststart",str(temp)]
-            result=subprocess.run(command,capture_output=True,text=True,timeout=900,check=False)
-            if result.returncode!=0 or not temp.is_file() or temp.stat().st_size<1024:
-                log.warning("MP4 AAC repair failed: %s",result.stderr[-700:])
-                raise ValueError("The video's audio could not be made compatible with MP4.")
-            if temp.stat().st_size>FILE_LIMIT:
-                raise ValueError("The MP4 exceeds the maximum download size.")
+                     "-ac","2","-movflags","+faststart","-fs",str(budget),str(temp)]
+            run_conversion_ffmpeg(command,temp,duration,jid=jid,byte_limit=budget,progress_start=96,progress_span=2)
+            verify_complete_media(temp,duration,video=True,audio=True,expected_audio_end=expected_audio_end)
             verified=mp4_audio_info(temp)
             if verified.get("codec_name")!="aac":
                 raise ValueError("The audio could not be encoded as AAC.")
@@ -918,11 +1045,13 @@ def convert(jid,vid,fmt,quality):
         duration=positive(info.get("duration"))
         if not duration:
             raise ValueError("Video duration could not be verified.")
-        if duration>DURATION_LIMIT[fmt]:
-            raise ValueError("The maximum "+fmt.upper()+" video length is "+str(DURATION_LIMIT[fmt]//60)+" minutes.")
+        if duration>CONVERT_DURATION_LIMIT[fmt]+DURATION_PADDING_SECONDS:
+            raise ValueError("The maximum "+fmt.upper()+" video length is 180 minutes (3 hours).")
         plan=plan_source(info,directory,FILE_LIMIT,quality=quality,
-                         reserve_bytes=MIN_FREE_MB*1048576) if fmt=="mp4" else None
-        if plan:opts["max_filesize"]=plan.source_limit
+                         reserve_bytes=MIN_FREE_MB*1048576) if fmt=="mp4" else plan_audio_source(
+                             info,directory,MAX_CHUNK_UPLOAD_BYTES,FILE_LIMIT,
+                             bitrate_kbps=320 if quality==0 else quality,reserve_bytes=MIN_FREE_MB*1048576)
+        opts["max_filesize"]=plan.source_limit
         change(jid,title=str(info.get("title") or source_default_title(url))[:180],
                thumbnail=(str(info.get("thumbnail") or "")[:2048] if is_facebook_source(url) else source_thumbnail(url)),
                duration=int(duration),progress=10,message="Preparing conversion…")
@@ -932,7 +1061,7 @@ def convert(jid,vid,fmt,quality):
                 pause_if_low_capacity(jid,MIN_FREE_MB+100)
                 if plan:check_download_space(directory,plan,reserve_bytes=MIN_FREE_MB*1048576)
                 downloaded=x.get("downloaded_bytes") or 0
-                if downloaded>FILE_LIMIT: raise ValueError("Source file is too large.")
+                if downloaded>plan.source_limit: raise ValueError("Source file is too large for the available processing space.")
                 total=x.get("total_bytes") or x.get("total_bytes_estimate") or 0
                 percent=min(88,10+int(75*downloaded/total)) if total else 35
                 change(jid,progress=percent,message="Downloading media…")
@@ -953,29 +1082,62 @@ def convert(jid,vid,fmt,quality):
         options={**opts,"progress_hooks":[progress],
                  "postprocessor_hooks":[postprocess_progress],
                  **youtube_output_options(fmt,quality)}
+        if fmt=="mp3":
+            # Own the encoder so a three-hour extraction has a duration-scaled
+            # timeout, explicit disk bound, and immediate cancellation.
+            options["postprocessors"]=[]
         # process_info downloads the selected formats without repeating extraction.
         with yt_dlp.YoutubeDL(options) as ydl:
-            if plan:apply_plan(ydl,info,plan)
+            if fmt=="mp4":apply_plan(ydl,info,plan)
+            else:apply_audio_plan(ydl,info,plan)
             ydl.process_info(info)
         require_running(jid)
         completed=Path(info["filepath"]) if info.get("filepath") else None
-        if (completed is None or completed.is_symlink() or completed.suffix!="."+fmt
+        if (completed is None or completed.is_symlink() or (fmt=="mp4" and completed.suffix!=".mp4")
                 or completed.resolve().parent!=directory.resolve() or not completed.is_file()):
             raise ValueError("The source did not produce one complete media file.")
+        original_extent=inspect_audio_extent(completed) if plan.audio_expected else None
+        expected_audio_end=original_extent["end"] if fmt=="mp4" and original_extent else None
+        if fmt=="mp3":
+            output=directory/("converted-"+jid[:8]+".mp3")
+            extent=original_extent
+            # The downloaded original must have its complete timeline before
+            # its audio extent can be trusted as the extraction baseline.
+            source_has_video=has_video(plan.formats[0])
+            source_duration=duration if source_has_video else (
+                positive(plan.formats[0].get("duration")) or (extent["duration"] if extent else duration))
+            verify_complete_media(completed,source_duration,video=source_has_video,audio=True,
+                                  expected_audio_end=extent["end"] if extent else None)
+            audio_duration=extent["duration"] if extent else duration
+            budget=min(FILE_LIMIT,shutil.disk_usage(directory).free-MIN_FREE_MB*1048576)
+            if audio_output_bytes(audio_duration,320 if quality==0 else quality)>budget:
+                raise ValueError("Not enough temporary storage for the complete MP3. Save finished videos and retry.")
+            command=["ffmpeg","-hide_banner","-nostdin","-loglevel","error",
+                     "-nostats","-progress","pipe:1","-y","-i",str(completed),
+                     "-map","0:a:0","-vn","-c:a","libmp3lame",
+                     "-b:a",str(320 if quality==0 else quality)+"k","-fs",str(budget),str(output)]
+            change(jid,progress=90,message="Converting the complete audio…")
+            run_conversion_ffmpeg(command,output,audio_duration,jid=jid,byte_limit=budget,progress_start=90,progress_span=5)
+            verify_complete_media(output,audio_duration,video=False,audio=True)
+            completed.unlink()
+            completed=output
         files=[completed]
         if files[0].stat().st_size>FILE_LIMIT: raise ValueError("Converted file is too large.")
         change(jid,progress=96,message="Checking audio compatibility…")
-        if fmt=="mp4":
+        if fmt=="mp4" and plan.audio_expected:
             audio_details=mp4_audio_info(files[0])
             # A valid AAC source needs no second copy. Re-encoding Opus audio
             # requires space for another full-size MP4 while preserving quality.
             if audio_details.get("codec_name")!="aac" or int(audio_details.get("channels") or 0)>2:
                 required=MIN_FREE_MB+max(1,(files[0].stat().st_size+1048575)//1048576)
                 pause_if_low_capacity(jid,required)
-        audio_meta=ensure_mp4_audio(files[0]) if fmt=="mp4" else {}
-        verify_complete_media(files[0],duration,video=fmt=="mp4",audio=True)
+        audio_meta=ensure_mp4_audio(files[0],duration=duration,jid=jid,
+                                   expected_audio_end=expected_audio_end) if fmt=="mp4" and plan.audio_expected else {}
+        verify_complete_media(files[0],audio_duration if fmt=="mp3" else duration,
+                              video=fmt=="mp4",audio=plan.audio_expected,expected_audio_end=expected_audio_end)
         require_running(jid)
         change(jid,state="ready",progress=100,message="Ready to download",file=str(files[0]),
+               duration=round(audio_duration if fmt=="mp3" else duration),
                actual_quality=quality_label(files[0],fmt),**audio_meta,ended=time.time())
     except StoragePaused as exc:
         shutil.rmtree(directory,ignore_errors=True)
@@ -1032,6 +1194,8 @@ def health():
             "ffmpeg":ffmpeg_ready,
             "storage_ready":storage_ready,
             "storage_free_mb":free_mb,
+            "processing_capacity":capacity_status(),
+            "ready_retention":"until_confirmed_save",
             "yt_dlp":yt_dlp.version.__version__,
             "youtube_ip_fallback":_env("YOUTUBE_IP_FALLBACK","1")=="1",
             "features":["upload","youtube","thumbnail","best_quality_auto",
@@ -1039,19 +1203,111 @@ def health():
                         "aac_mp4_audio","durable_jobs","contact_inbox","retry","browser_autosave","facebook_public_videos","facebook_error_details","standalone_download_retry","confirmed_download_cleanup"]}
 
 
+@app.get("/api/config")
+def conversion_config():
+    return {"max_duration_seconds":10800,"max_upload_bytes":MAX_CHUNK_UPLOAD_BYTES,
+            "multipart_upload_bytes":MAX_UPLOAD_BYTES,"chunk_bytes":video_uploads.CHUNK_SIZE,
+            "formats":["mp3","mp4"],"upload_extensions":sorted(UPLOAD_EXTENSIONS),
+            "ready_retention":"until_confirmed_save"}
+
+
+@app.post("/api/video-uploads",status_code=201)
+async def begin_conversion_upload(filename:str=Form(...,max_length=512),size:int=Form(...)):
+    return {"upload_id":video_uploads.begin(filename,size,MAX_CHUNK_UPLOAD_BYTES,extensions=UPLOAD_EXTENSIONS)}
+
+
+@app.put("/api/video-uploads/{upload_id}")
+async def write_conversion_upload(upload_id:str,offset:int,request:Request):
+    return {"offset":await video_uploads.write(upload_id,offset,request)}
+
+
+@app.delete("/api/video-uploads/{upload_id}",status_code=204)
+async def discard_conversion_upload(upload_id:str):
+    await video_uploads.discard(upload_id)
+    return Response(status_code=204)
+
+
+@app.post("/api/upload-complete",status_code=202)
+async def complete_conversion_upload(upload_id:str=Form(...),format:Literal["mp3","mp4"]=Form(...),
+                                     quality:int=Form(0),rights_confirmed:bool=Form(False)):
+    if not rights_confirmed:
+        raise HTTPException(400,"Confirm that you have permission to use this media.")
+    if quality not in QUALITIES[format]:
+        raise HTTPException(400,"Choose a supported format and quality.")
+    with mutex:
+        previous=next((job for job in jobs.values() if job.get("upload_id")==upload_id),None)
+        if previous:
+            if previous["format"]!=format or previous["quality"]!=quality:
+                raise HTTPException(409,"This upload was already submitted with different conversion settings.")
+            return public(previous)
+    upload=video_uploads.touch(upload_id)
+    if upload.offset!=upload.size:
+        raise HTTPException(409,"Finish uploading the file before converting it.")
+    extension=video_uploads.video_suffix(upload.name,UPLOAD_EXTENSIONS)
+    copy_bytes=upload.size if upload.path.stat().st_dev!=MEDIA.stat().st_dev else 0
+    jid=None
+    folder=None
+    source=None
+    try:
+        # Admission precedes take(): a busy/full volume leaves the staged ID
+        # and bytes intact so the browser can wait, heartbeat, and retry.
+        with input_allocation(MEDIA,copy_bytes,reserve_bytes=MIN_FREE_MB*1048576):
+            with mutex:
+                if sum(j["state"] in ("receiving","queued","working") for j in jobs.values())>=MAX_QUEUE_JOBS:
+                    raise HTTPException(503,"All converters are busy. Please try again.")
+                jid=uuid.uuid4().hex
+                name=Path(upload.name).name
+                jobs[jid]={"id":jid,"state":"receiving","progress":1,"upload_id":upload_id,
+                    "message":"Preparing uploaded file…","title":Path(name).stem[:100] or "Uploaded media",
+                    "thumbnail":None,"duration":None,"format":format,"quality":quality,"actual_quality":None,
+                    "error":None,"created":time.time(),"upload_extension":extension}
+                save_job(jid,True)
+            folder=MEDIA/jid
+            folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+            _,source=await video_uploads.take(upload_id)
+            await video_uploads.finish_file_operation(shutil.move,str(source),str(folder/("source"+extension)))
+        change(jid,state="queued",progress=5,message="Queued for conversion only…")
+        threading.Thread(target=run_queued_upload,args=(jid,extension,Path(name).stem[:100] or "Uploaded media",format,quality),
+                         daemon=True).start()
+        return public(jobs[jid])
+    except BaseException as exc:
+        if source is not None and source.is_file():
+            upload.last_activity=time.monotonic()
+            video_uploads.pending[upload_id]=upload
+        if jid:
+            with mutex:
+                jobs.pop(jid,None)
+                _last_saved.pop(jid,None)
+                STORE.drop("job",jid)
+        if folder:
+            shutil.rmtree(folder,ignore_errors=True)
+        if isinstance(exc,CapacityBusy):
+            raise HTTPException(429,str(exc),headers={"Retry-After":"3"}) from exc
+        if isinstance(exc,InsufficientInputSpace):
+            raise HTTPException(507,str(exc)) from exc
+        raise
+
+
 def run_queued_conversion(jid:str,vid:str,fmt:str,quality:int)->None:
-    # Shared slots keep individual and batch jobs within the same CPU limit.
-    with conversion_slots:
-        if is_stopping(jid):
-            return
-        convert(jid,vid,fmt,quality)
+    try:
+        with processing_slot("clipconvert:"+jid,kind="converter",
+                check_cancelled=lambda:require_running(jid),
+                on_wait=lambda:change(jid,message="Queued while another video is processing…")):
+            convert(jid,vid,fmt,quality)
+    except ConversionStopped:
+        shutil.rmtree(MEDIA/jid,ignore_errors=True)
+        change(jid,state="cancelled",message="Stopped by user",progress=0,error=None,ended=time.time())
 
 
 def run_queued_upload(jid:str,extension:str,name:str,fmt:str,quality:int)->None:
-    with conversion_slots:
-        if is_stopping(jid):
-            return
-        convert_upload(jid,extension,name,fmt,quality)
+    try:
+        with processing_slot("clipconvert:"+jid,kind="converter",
+                check_cancelled=lambda:require_running(jid),
+                on_wait=lambda:change(jid,message="Queued while another video is processing…")):
+            convert_upload(jid,extension,name,fmt,quality)
+    except ConversionStopped:
+        shutil.rmtree(MEDIA/jid,ignore_errors=True)
+        change(jid,state="cancelled",message="Stopped by user",progress=0,error=None,ended=time.time())
 
 
 def free_storage_mb():
@@ -1543,22 +1799,47 @@ def confirm_download_saved(receipt:DownloadConfirmation):
             raise HTTPException(409,"The download has not completed. Server copies were retained.")
         if receipt.bytes is not None and receipt.bytes!=record.get("bytes"):
             raise HTTPException(409,"The saved file size does not match the completed download. Server copies were retained.")
-        ids=list(record["jobs"])
-        if record["status"]=="confirmed":
-            return {"status":"downloaded","deleted":True,"job_ids":ids}
-        for jid,target in record["jobs"].items():
-            job=jobs.get(jid)
-            if (not job or job.get("media_generation")!=target["generation"] or
-                job.get("state") not in ("ready","downloaded")):
-                raise HTTPException(409,"This receipt belongs to a different or expired conversion. Server copies were retained.")
-            if transfer_refs.get(jid):
-                raise HTTPException(409,"A transfer is still active. Confirm the save again when it finishes.")
-        finish_downloads(ids,True)
-        if not all(jobs.get(jid,{}).get("state")=="downloaded" for jid in ids):
-            raise HTTPException(503,"The file was saved, but server cleanup could not finish. Please confirm the save again.")
-        record.update(status="confirmed",confirmed_at=time.time())
-        persist_download_receipt(key,record)
+        return cleanup_saved_receipt(key,record,authorize=True)
+
+
+def cleanup_saved_receipt(key,record,authorize=False):
+    """Complete a journaled, generation-scoped save without browser state."""
+    if record.get("status") not in ("complete","confirmed"):
+        raise HTTPException(409,"The complete download has not finished. Server copies were retained.")
+    ids=list(record["jobs"])
+    if record.get("status")=="confirmed":
         return {"status":"downloaded","deleted":True,"job_ids":ids}
+    if not authorize and not record.get("cleanup_authorized"):
+        raise HTTPException(409,"A successful browser save has not been confirmed.")
+    for jid,target in record["jobs"].items():
+        job=jobs.get(jid)
+        path=Path(job["file"]) if job and job.get("file") else None
+        altered=bool(path and path.is_symlink())
+        if path and path.is_file():
+            stat=path.stat()
+            altered=altered or stat.st_size!=target.get("bytes") or (
+                target.get("mtime_ns") is not None and stat.st_mtime_ns!=target["mtime_ns"])
+        if (not job or job.get("media_generation")!=target["generation"] or
+            job.get("state") not in ("ready","downloaded") or altered):
+            if record.pop("cleanup_authorized",False):
+                record.update(status="superseded",cleanup_conflict=True)
+                persist_download_receipt(key,record)
+            raise HTTPException(409,"This receipt belongs to a different or expired conversion. Server copies were retained.")
+        if transfer_refs.get(jid):
+            raise HTTPException(409,"A transfer is still active. Confirm the save again when it finishes.")
+    if authorize and not record.get("cleanup_authorized"):
+        journal={**record,"cleanup_authorized":True}
+        try:STORE.put("download_receipt",key,journal)
+        except (OSError,sqlite3.OperationalError) as exc:
+            raise HTTPException(503,"The file was saved, but server cleanup could not be recorded. Please confirm the save again.") from exc
+        record.update(journal)
+    finish_downloads(ids,True)
+    if not all(jobs.get(jid,{}).get("state")=="downloaded" for jid in ids):
+        raise HTTPException(503,"The file was saved, but server cleanup could not finish. Please confirm the save again.")
+    record.update(status="confirmed",confirmed_at=time.time())
+    record.pop("cleanup_authorized",None)
+    persist_download_receipt(key,record)
+    return {"status":"downloaded","deleted":True,"job_ids":ids}
 
 
 def batch_download_snapshot(bid,max_total_mb=0,receipt=None):
@@ -1626,9 +1907,12 @@ def prepare_download(payload:DownloadPreparation):
     else:
         raise HTTPException(400,"Choose a valid file or ZIP download link.")
     token=create_download_receipt(ids,route)
+    raw_file=bool(single and not single.group(2))
+    size=download_receipts[receipt_key(token)]["jobs"][ids[0]]["bytes"] if raw_file else None
     return {"token":token,"filename":filename,"job_ids":ids,
             "download_url":route+("&" if "?" in route else "?")+urlencode({"receipt":token}),
-            "confirm_url":"/api/downloads/confirm"}
+            "confirm_url":"/api/downloads/confirm","bytes":size,
+            "range_supported":raw_file,"chunk_bytes":16*1024*1024 if raw_file else None}
 
 
 @app.post("/api/batches/{bid}/autosaved/{jid}")
@@ -1716,7 +2000,8 @@ def convert_upload(jid: str, extension: str, name: str, fmt: str, quality: int) 
         require_running(jid)
         change(jid,state="working",progress=8,message="Checking uploaded media…")
         probe=subprocess.run(
-            ["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,codec_name,height",
+            ["ffprobe","-v","error","-show_entries",
+             "format=duration,start_time:stream=codec_type,codec_name,height,duration,start_time,duration_ts,time_base",
              "-of","json",str(source)],capture_output=True,text=True,timeout=30,check=False)
         require_running(jid)
         if probe.returncode != 0:
@@ -1727,18 +2012,29 @@ def convert_upload(jid: str, extension: str, name: str, fmt: str, quality: int) 
             streams=metadata.get("streams",[])
         except (ValueError,TypeError,KeyError) as exc:
             raise ValueError("Unable to read this file's media properties.") from exc
-        if not 0 < duration <= DURATION_LIMIT[fmt]:
-            raise ValueError("The maximum "+fmt.upper()+" duration is "+str(DURATION_LIMIT[fmt]//60)+" minutes.")
+        if not 0 < duration <= CONVERT_DURATION_LIMIT[fmt]+DURATION_PADDING_SECONDS:
+            raise ValueError("The maximum "+fmt.upper()+" duration is 180 minutes (3 hours).")
         has_audio=any(x.get("codec_type")=="audio" for x in streams)
         has_video=any(x.get("codec_type")=="video" for x in streams)
         if fmt=="mp3" and not has_audio:
             raise ValueError("This file has no audio track to convert.")
         if fmt=="mp4" and not has_video:
             raise ValueError("An MP4 video requires a source file with a video track.")
+        extent=audio_extent(metadata) if has_audio else None
+        output_duration=extent["duration"] if fmt=="mp3" and extent else duration
+        expected_audio_end=extent["end"] if fmt=="mp4" and extent else None
+        # The shared processing slot prevents another media producer from
+        # spending this space. Bound this encode too: a tiny compressed upload
+        # can otherwise expand until it fills the entire volume.
+        output_budget=min(FILE_LIMIT,shutil.disk_usage(MEDIA).free-MIN_FREE_MB*1048576)
+        if output_budget<1048576:
+            raise ValueError("Not enough temporary storage for this video. Save completed videos and retry.")
         change(jid,title=name,duration=int(duration),progress=15,message="Converting uploaded file…")
         cmd=["ffmpeg","-hide_banner","-nostdin","-loglevel","error",
              "-nostats","-progress","pipe:1","-y","-i",str(source)]
         if fmt=="mp3":
+            if audio_output_bytes(output_duration,320 if quality==0 else quality)>output_budget:
+                raise ValueError("The full MP3 needs more temporary storage. Save finished videos or select a lower audio quality.")
             cmd+=["-map","0:a:0","-vn","-c:a","libmp3lame","-b:a",str(320 if quality==0 else quality)+"k"]
         else:
             # Auto preserves compatible H.264/AAC or HEVC/AAC sources without
@@ -1756,52 +2052,40 @@ def convert_upload(jid: str, extension: str, name: str, fmt: str, quality: int) 
                     cmd+=["-vf","scale=-2:min(ih\\,"+str(quality)+")"]
                 cmd+=["-c:v","libx264","-preset","veryfast",
                       "-crf","18" if quality==0 else "23","-pix_fmt","yuv420p",
-                      "-c:a","aac","-b:a","256k" if quality==0 else "128k"]
+                      "-c:a","aac","-b:a","256k" if quality==0 else "128k","-ac","2"]
+                # Bound a complete long encode by duration before it starts.
+                # CRF retains quality when possible; VBV caps peaks so a tiny
+                # compressed source cannot expand past its space allocation.
+                audio_rate=(256 if quality==0 else 128) if has_audio else 0
+                video_rate=min(50000,int(output_budget*8/duration/1000*.92)-audio_rate)
+                if video_rate<250:
+                    raise ValueError("The full video needs more temporary storage at this resolution. Save finished videos and retry.")
+                cmd+=["-maxrate",str(video_rate)+"k","-bufsize",str(video_rate*2)+"k"]
             cmd+=["-movflags","+faststart"]
-        cmd += [str(output)]
-        timeout=max(120,min(21600,int(duration*5)))
-        error_lines=[]
-        with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                              text=True,bufsize=1) as process:
-            with mutex:
-                active_processes[jid]=process
-            if is_stopping(jid):
-                process.terminate()
-            timer=threading.Timer(timeout,process.kill)
-            timer.daemon=True
-            timer.start()
-            try:
-                for line in process.stdout:
-                    if is_stopping(jid):
-                        process.terminate()
-                        raise ConversionStopped("Stopped by user")
-                    line=line.strip()
-                    if line.startswith(("out_time_us=","out_time_ms=")):
-                        try:
-                            seconds=float(line.split("=",1)[1])/1_000_000
-                            change(jid,progress=min(95,15+int(80*seconds/duration)))
-                        except (ValueError,ZeroDivisionError):
-                            pass
-                    elif line and len(error_lines)<20:
-                        error_lines.append(line[:250])
-                    if output.exists() and output.stat().st_size>FILE_LIMIT:
-                        process.kill()
-                        raise ValueError("Converted file exceeds the maximum permitted size.")
-                code=process.wait()
-            finally:
-                timer.cancel()
-                with mutex:
-                    active_processes.pop(jid,None)
+        cmd += ["-fs",str(output_budget),str(output)]
+        run_conversion_ffmpeg(cmd,output,output_duration,jid=jid,byte_limit=output_budget)
         require_running(jid)
-        if code!=0 or not output.is_file() or output.stat().st_size<1024:
-            log.warning("Local media conversion failed for job %s: %s",jid," | ".join(error_lines)[-1000:])
-            raise ValueError("FFmpeg could not convert this file. Check the media or try another format.")
         if output.stat().st_size>FILE_LIMIT:
             raise ValueError("Converted file exceeds the maximum permitted size.")
-        audio_meta=ensure_mp4_audio(output) if fmt=="mp4" else {}
+        # FFmpeg may exit successfully after reaching -fs. Never publish that
+        # shortened output as a complete conversion.
+        try:
+            verify_complete_media(output,output_duration,video=fmt=="mp4",audio=has_audio,
+                                  expected_audio_end=expected_audio_end)
+        except ValueError as exc:
+            if output.stat().st_size>=output_budget*.98:
+                raise ValueError("The full video needs more temporary storage. Save completed videos and retry.") from exc
+            raise
+        if fmt=="mp4" and has_audio:
+            audio_details=mp4_audio_info(output)
+            if audio_details.get("codec_name")!="aac" or int(audio_details.get("channels") or 0)>2:
+                pause_if_low_capacity(jid,MIN_FREE_MB+(output.stat().st_size+1048575)//1048576)
+        audio_meta=ensure_mp4_audio(output,duration=duration,jid=jid,expected_audio_end=expected_audio_end) if fmt=="mp4" and has_audio else {}
+        verify_complete_media(output,output_duration,video=fmt=="mp4",audio=has_audio,
+                              expected_audio_end=expected_audio_end)
         source.unlink(missing_ok=True)
         require_running(jid)
-        change(jid,state="ready",progress=100,message="Ready to download",
+        change(jid,state="ready",progress=100,message="Ready to download",duration=round(output_duration),
                file=str(output),actual_quality=quality_label(output,fmt),
                **audio_meta,ended=time.time())
     except Exception as exc:
@@ -1853,20 +2137,27 @@ async def upload_media(
     source=folder/("source"+extension)
     size=0
     try:
-        with source.open("wb") as dst:
-            while True:
-                chunk=await file.read(1024*1024)
-                if not chunk: break
-                size+=len(chunk)
-                if size>MAX_UPLOAD_BYTES:
-                    raise HTTPException(413,"The file exceeds the "+str(MAX_UPLOAD_BYTES//1048576)+" MB limit.")
-                dst.write(chunk)
-        if size<1024: raise HTTPException(400,"This media file is empty.")
-    except Exception:
+        expected=min(MAX_UPLOAD_BYTES,int(file.size)) if file.size is not None else MAX_UPLOAD_BYTES
+        with input_allocation(MEDIA,expected,job_key="clipconvert:"+jid,reserve_bytes=MIN_FREE_MB*1048576):
+            with source.open("wb") as dst:
+                while True:
+                    chunk=await file.read(1024*1024)
+                    if not chunk: break
+                    size+=len(chunk)
+                    if size>MAX_UPLOAD_BYTES:
+                        raise HTTPException(413,"The file exceeds the "+str(MAX_UPLOAD_BYTES//1048576)+" MB limit.")
+                    dst.write(chunk)
+            if size<1024: raise HTTPException(400,"This media file is empty.")
+    except BaseException as exc:
         with mutex:
             jobs.pop(jid,None)
+            _last_saved.pop(jid,None)
             STORE.drop("job",jid)
         shutil.rmtree(folder,ignore_errors=True)
+        if isinstance(exc,CapacityBusy):
+            raise HTTPException(429,str(exc),headers={"Retry-After":"3"}) from exc
+        if isinstance(exc,InsufficientInputSpace):
+            raise HTTPException(507,str(exc)) from exc
         raise
     finally:
         await file.close()
@@ -1885,7 +2176,7 @@ def get_job(jid:str):
         return public(jobs[jid])
 
 @app.get("/api/download/{jid}")
-def download(jid:str,receipt:str|None=None):
+def download(jid:str,request:Request,receipt:str|None=None):
     cleanup()
     with mutex:
         job=jobs.get(jid)
@@ -1895,7 +2186,7 @@ def download(jid:str,receipt:str|None=None):
     if not file.is_file(): raise HTTPException(404,"The file is no longer available.")
     return stream_file_after_download(file,name,
         "audio/mpeg" if job["format"]=="mp3" else "video/mp4",jid,
-        batch_id=job.get("batch_id"),receipt=receipt)
+        batch_id=job.get("batch_id"),receipt=receipt,range_header=request.headers.get("range"))
 
 
 def safe_media_name(value:str)->str:

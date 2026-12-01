@@ -86,7 +86,7 @@
 
     // Reaching the end of an HTTP response alone never authorizes deletion.
     // The browser's file writer must close successfully first.
-    if (typeof onSaved === "function") onSaved();
+    if (typeof onSaved === "function") await onSaved();
     try {
       return { saved: true, confirmed: true, result: await confirm() };
     } catch (error) {

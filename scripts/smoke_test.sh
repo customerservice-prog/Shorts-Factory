@@ -15,6 +15,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# This fixture has known synthetic graphics. Exercise explicit selection when
+# the production policy correctly asks for review instead of repairing blindly.
+render_fixture_review() {
+  python - "$2" "$DIR/review-masks.json" <<'PY'
+import json,sys
+job=json.load(open(sys.argv[1]))
+assert job["status"] == "awaiting_review"
+assert job["source_available"]
+assert job.get("cleanup_review", {}).get("requires_review") or job.get("review_before_render")
+json.dump(job.get("cleanup_regions_applied", job.get("cleanup_regions", [])), open(sys.argv[2], "w"))
+PY
+  curl -fsS -H "X-Access-Key: $TOKEN" \
+    -F "cleanup_regions=<$DIR/review-masks.json" -F "cleanup_authorized=true" \
+    "$URL/api/jobs/$1/render" > "$DIR/review-render.json"
+  python -c 'import json,sys; j=json.load(open(sys.argv[1])); assert j["status"]=="queued" and j["cleanup_selection_reviewed"]' "$DIR/review-render.json"
+}
+
 docker run -d --name "$NAME" -p 127.0.0.1:18781:8080 \
   -e APP_PASSWORD="$TOKEN" -e WHISPER_MODEL=tiny -e JOB_TTL_HOURS=48 \
   -v "$VOLUME":/data shorts-factory-test >/dev/null
@@ -28,6 +45,21 @@ for _ in $(seq 1 45); do
   sleep 2
 done
 test "$ready" = "1"
+# Test the installed speech decoder, without downloading a speech model. PyAV
+# 19 removed an argument still used by Faster Whisper 1.2.1; this catches drift.
+docker exec -i "$NAME" python - <<'PY'
+import array, math, tempfile, wave
+from pathlib import Path
+from faster_whisper.audio import decode_audio
+with tempfile.TemporaryDirectory() as temporary:
+    path=Path(temporary)/"speech-decoder.wav"
+    with wave.open(str(path),"wb") as audio:
+        audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(16000)
+        audio.writeframes(array.array("h", [int(2000*math.sin(i*.2)) for i in range(16000)]).tobytes())
+    samples=decode_audio(str(path), sampling_rate=16000)
+    assert len(samples)==16000 and abs(samples).max()>.01
+print("Installed speech decoder is compatible and preserves audio.")
+PY
 # Confirm channel branding is private and built-in asset returns a real PNG.
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/brands")" = "401"
 curl -fsS -H "X-Access-Key: $TOKEN" "$URL/api/brands" > "$DIR/brands.json"
@@ -289,6 +321,8 @@ PY
   if [[ "$brand_state" == "completed" ]]; then
     full_done=1
     break
+  elif [[ "$brand_state" == "awaiting_review" ]]; then
+    render_fixture_review "$brand_id" "$DIR/brand-job.json"
   elif [[ "$brand_state" == "failed" ]]; then
     cat "$DIR/brand-job.json"
     exit 1
@@ -306,7 +340,7 @@ assert job["clips"][0]["technical"]["verified"]
 assert job["clips"][0]["technical"]["full_length"]
 assert job["clips"][0]["technical"]["follow_banner"]
 applied = job["cleanup_regions_applied"]
-assert 1 <= len(applied) <= 12, applied
+assert 1 <= len(applied) <= 48, applied
 assert job["clips"][0]["technical"]["cleanup_region_count"] == len(applied)
 # A manual box now supplements automatic detection. It must remain covered,
 # even when the complete scan detects more areas or merges overlapping boxes.
@@ -369,6 +403,8 @@ PY
 )"
   if [[ "$state" == "completed" ]]; then
     rebrand_ok=1; break
+  elif [[ "$state" == "awaiting_review" ]]; then
+    render_fixture_review "$rebrand_id" "$DIR/rebrand-job.json"
   elif [[ "$state" == "failed" ]]; then
     cat "$DIR/rebrand-job.json"; exit 1
   fi
@@ -385,7 +421,7 @@ assert j["clips"][0]["technical"]["full_length"]
 PY
 test -s "$DIR/brand-full.mp4"
 
-# Videos with existing subtitles should keep their text and skip new overlays.
+# Existing subtitles remain while graphic removal and the banner stay independent.
 source_size="$(wc -c < "$DIR/source.mp4" | tr -d ' ')"
 upload="$(curl -fsS -H "X-Access-Key: $TOKEN" \
   -F "filename=captioned.mp4" -F "size=$source_size" "$URL/api/video-uploads")"
@@ -401,12 +437,14 @@ done
 curl -fsS -H "X-Access-Key: $TOKEN" \
   -F "upload_id=$upload_id" -F "rights_acknowledged=true" \
   -F "subtitle_mode=auto" -F "follow_banner=true" -F "auto_cleanup=true" \
+  -F "cleanup_authorized=true" \
   -F "keep_existing_text=true" "$URL/api/brand-only" > "$DIR/existing-text-submit.json"
 existing_text_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$DIR/existing-text-submit.json")"
 for _ in $(seq 1 45); do
   curl -fsS -H "X-Access-Key: $TOKEN" \
     "$URL/api/jobs/$existing_text_id" > "$DIR/existing-text.json"
   state="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$DIR/existing-text.json")"
+  if [[ "$state" == "awaiting_review" ]]; then render_fixture_review "$existing_text_id" "$DIR/existing-text.json"; fi
   if [[ "$state" == "completed" || "$state" == "failed" ]]; then break; fi
   sleep 2
 done
@@ -414,13 +452,14 @@ python - "$DIR/existing-text.json" <<'PY'
 import json, sys
 job = json.load(open(sys.argv[1]))
 assert job["status"] == "completed", job
-assert not job["source_available"]
+assert job["source_available"], "The private source remains editable until the final save"
 technical = job["clips"][0]["technical"]
 assert technical["logo_added"]
 assert not technical["captions_added"]
-assert not technical["follow_banner"]
-assert not technical["auto_cleanup_requested"]
-assert technical["cleanup_region_count"] == 0
+assert technical["follow_banner"]
+assert technical["auto_cleanup_requested"]
+assert job["source_scan"]["remove_text"] is False
+assert job["source_scan"]["remove_graphics"] is True
 PY
 docker exec "$NAME" sh -c '
   for workspace in /tmp/shorts-factory-inputs-*; do
@@ -476,6 +515,68 @@ with Image.open(sys.argv[1]) as before, Image.open(sys.argv[2]) as after:
     assert red[0]>red[2]+70,(red,corrected)
     assert corrected[2]>corrected[0],(red,corrected)
 PY
+# Convert-only uses chunked inputs and produces MP3/MP4 without studio jobs.
+docker exec "$NAME" ffmpeg -hide_banner -loglevel error -nostdin -y \
+  -i /tmp/smoke-source.mp4 -f lavfi -i "sine=frequency=660:duration=4" \
+  -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -t 4 /tmp/converter-source.mp4
+docker cp "$NAME:/tmp/converter-source.mp4" "$DIR/converter-source.mp4"
+python - "$URL" "$TOKEN" "$DIR" <<'PY'
+import json,os,subprocess,sys,time
+from pathlib import Path
+import httpx
+base,password,directory=sys.argv[1:]
+root=Path(directory)
+source=root/"converter-source.mp4"
+with httpx.Client(base_url=base,headers={"X-Access-Key":password},timeout=120) as client:
+    config=client.get('/clipconvert/api/config').json()
+    assert config['max_duration_seconds']==10800,config
+    assert config['max_upload_bytes']>=8192*1024*1024,config
+    before={j['id'] for j in client.get('/api/jobs').json()['jobs']}
+    for fmt in ('mp3','mp4'):
+        start=client.post('/clipconvert/api/video-uploads',data={'filename':source.name,'size':source.stat().st_size})
+        assert start.status_code==201,start.text
+        staged=start.json()['upload_id']
+        offset=0
+        with source.open('rb') as input_file:
+            while chunk:=input_file.read(config['chunk_bytes']):
+                part=client.put(f'/clipconvert/api/video-uploads/{staged}?offset={offset}',content=chunk)
+                offset+=len(chunk)
+                assert part.status_code==200 and part.json()['offset']==offset,part.text
+        submit=client.post('/clipconvert/api/upload-complete',data={
+            'upload_id':staged,'format':fmt,'quality':0 if fmt=='mp4' else 128,'rights_confirmed':'true'})
+        assert submit.status_code==202,submit.text
+        jid=submit.json()['id']
+        deadline=time.monotonic()+120
+        while time.monotonic()<deadline:
+            job=client.get('/clipconvert/api/jobs/'+jid).json()
+            if job['state'] in ('ready','error','stopped'):break
+            time.sleep(.25)
+        assert job['state']=='ready',job
+        prepared=client.post('/clipconvert/api/downloads/prepare',json={'url':'/api/download/'+jid})
+        assert prepared.status_code==200,prepared.text
+        receipt=prepared.json()
+        transfer=client.get(receipt['download_url'])
+        assert transfer.status_code==200 and 'attachment' in transfer.headers['content-disposition']
+        saved=root/('converted-only.'+fmt)
+        with saved.open('wb') as target:
+            target.write(transfer.content);target.flush();os.fsync(target.fileno())
+        media=json.loads(subprocess.run(['ffprobe','-v','error','-show_streams','-show_format',
+                                        '-of','json',str(saved)],capture_output=True,check=True).stdout)
+        assert abs(float(media['format']['duration'])-4)<.6,media
+        assert any(s['codec_type']=='audio' for s in media['streams']),media
+        if fmt=='mp4':
+            video=next(s for s in media['streams'] if s['codec_type']=='video')
+            assert (video['width'],video['height'])==(320,180),video
+        else:
+            assert not any(s['codec_type']=='video' for s in media['streams'])
+        confirmed=client.post(receipt['confirm_url'],json={'token':receipt['token'],'bytes':saved.stat().st_size})
+        assert confirmed.status_code==200,confirmed.text
+        assert client.get('/clipconvert/api/jobs/'+jid).json()['state']=='downloaded'
+        assert client.get('/clipconvert/api/download/'+jid).status_code==404
+    assert {j['id'] for j in client.get('/api/jobs').json()['jobs']}==before
+print('Convert-only MP3/MP4 chunk upload, final media, save and deletion passed.')
+PY
+
 # The mounted converter uses the studio login; a saved export is removed only
 # after acknowledgement. Run this after all reframe/source checks above.
 python - "$URL" "$TOKEN" "$id" <<'PY'

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import tempfile
 import time
 import zipfile
@@ -123,7 +124,8 @@ class ExportDownloads:
     def prune(self, receipts, job_id):
         now = time.time()
         for token, receipt in list(receipts.items()):
-            if now - receipt.get("created_at", 0) <= RECEIPT_TTL or self.active.get((job_id, token)):
+            if (now - receipt.get("created_at", 0) <= RECEIPT_TTL or self.active.get((job_id, token))
+                    or (receipt.get("cleanup_authorized") and not receipt.get("confirmed"))):
                 continue
             if receipt.get("temporary"):
                 Path(receipt["temporary"]).unlink(missing_ok=True)
@@ -203,6 +205,9 @@ class ExportDownloads:
             if receipt.get("confirmed"):
                 return {"status": "saved", "saved_files": [x["file"] for x in receipt["manifest"]],
                         "remaining_files": self.remaining(job), "already_confirmed": True}
+            if job.get("status") != "completed" or job.get("reframe", {}).get("status") in (
+                    "queued", "downloading", "analyzing", "rendering", "awaiting_review"):
+                raise HTTPException(409, "This project is still processing. Its source and exports were kept.")
             if not receipt.get("complete") or self.active.get((job_id, token)):
                 raise HTTPException(409, "The complete download has not finished. Server files were kept.")
             output = self.job_dir(job_id) / "outputs"
@@ -216,6 +221,11 @@ class ExportDownloads:
                 if path.is_symlink() or (path.exists() and self.fingerprint(path) != {
                         key: item[key] for key in ("size", "mtime_ns")}):
                     raise HTTPException(409, "An export changed after this download. Its newer copy was kept.")
+            # Journal the explicit confirmation before deleting the first
+            # byte. A process restart midway through cleanup can then resume
+            # this exact manifest without asking the browser to save it again.
+            receipt["cleanup_authorized"] = True
+            self.save_job(job)
             for clip in job.get("clips", []):
                 if clip.get("file") not in names:
                     continue
@@ -230,7 +240,19 @@ class ExportDownloads:
                 if other.get("temporary") and any(x["file"] in names for x in other.get("manifest", [])):
                     Path(other["temporary"]).unlink(missing_ok=True)
                     other["temporary"] = None
+            if not self.remaining(job):
+                job["source_cleanup_pending"] = True
+                receipt["cleanup_pending"] = True
+                try:
+                    self.remove_finished_workspace(job)
+                except OSError as exc:
+                    # Saving succeeded. Persist which outputs were removed so
+                    # retrying this same receipt can finish workspace cleanup.
+                    self.save_job(job)
+                    raise HTTPException(503, "The file was saved, but temporary source cleanup could not finish. Please retry cleanup.") from exc
+                receipt.pop("cleanup_pending", None)
             receipt.update(confirmed=True, confirmed_at=time.time())
+            receipt.pop("cleanup_authorized", None)
             job["updated_at"] = int(time.time())
             self.save_job(job)
             return {"status": "saved", "saved_files": sorted(names), "remaining_files": self.remaining(job)}
@@ -240,9 +262,51 @@ class ExportDownloads:
         return [clip["file"] for clip in job.get("clips", [])
                 if not clip.get("downloaded") and (output / clip["file"]).is_file()]
 
+    def remove_finished_workspace(self, job):
+        """Release only this completed project's private media/review folders."""
+        folder = self.job_dir(job["id"])
+        for name in (".work", "review"):
+            path = folder / name
+            if path.is_symlink():
+                path.unlink()  # Never follow a link outside the job directory.
+            elif path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+        job.update(source=None, pipeline_workspace=None)
+        job.pop("source_cleanup_pending", None)
+
     def cleanup(self, jobs):
         with self.lock:
             for job in jobs:
+                pending = [token for token, receipt in job.get("download_receipts", {}).items()
+                           if receipt.get("cleanup_authorized") and not receipt.get("confirmed")]
+                for token in pending:
+                    try:
+                        self.confirm(job["id"], token)
+                    except (HTTPException, OSError):
+                        pass  # Keep newer exports/active readers and retry safely.
+                if pending:
+                    try:
+                        job = self.read_job(job["id"])
+                    except HTTPException:
+                        continue
+                # A validated save can outlive its browser tab. Finish an
+                # explicitly authorized cleanup after a transient disk error
+                # or restart; never infer a successful save from age alone.
+                if (job.get("source_cleanup_pending") and job.get("status") == "completed"
+                        and not self.remaining(job)
+                        and not any(key[0] == job["id"] for key in self.active)
+                        and job.get("reframe", {}).get("status") not in (
+                            "queued", "downloading", "analyzing", "rendering", "awaiting_review")):
+                    try:
+                        self.remove_finished_workspace(job)
+                        for receipt in job.get("download_receipts", {}).values():
+                            if receipt.pop("cleanup_pending", False):
+                                receipt.update(confirmed=True, confirmed_at=time.time())
+                        self.save_job(job)
+                    except OSError:
+                        continue
                 receipts = job.get("download_receipts", {})
                 count = len(receipts)
                 self.prune(receipts, job["id"])
