@@ -389,7 +389,9 @@ async function overflow(page,label) {
     assert.equal(uploadAllocations,1);assert.equal(uploadWrites,1);assert.equal(brandUploadBodies.length,2);
     assert.equal(brandUploadBodies[0].upload_id,brandUploadBodies[1].upload_id,'Capacity retry must reuse the same staged bytes');
     assert.deepEqual(errors,[]);
-    fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({result:'PASS',submissions:submissions.length,browser:browser.version(),screenshots:fs.readdirSync(out).filter(x=>x.endsWith('.png')),errors},null,2));
+    // Stop the protected page's polling before checking that a fresh public
+    // visitor makes no requests carrying an access key.
+    await context.close();
     passwordProtected=false;
     savedPresets[0].settings.reviewBeforeRender=true;
     const publicContext=await browser.newContext({viewport:{width:1440,height:1080}});
@@ -428,6 +430,7 @@ async function overflow(page,label) {
     assert.ok(requests.slice(publicRequestStart).filter(item=>item.url.startsWith('/api/')).every(item=>item.access===null));
     assert.deepEqual(errors,[],'No browser errors in public or protected flows');
     await publicContext.close();
+    fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({result:'PASS',submissions:submissions.length,browser:browser.version(),screenshots:fs.readdirSync(out).filter(x=>x.endsWith('.png')),errors},null,2));
     console.log('PASS: public/protected simple automatic branded and convert-only MP3/MP4 flows, presets, preserved cleanup, candidate/crop/timing/caption review, busy/space upload waits and cancellation, and staged-upload reuse without branding.');
   } finally { await browser.close();server.close(); }
 })().catch(error=>{console.error(error);server.close();process.exitCode=1});
