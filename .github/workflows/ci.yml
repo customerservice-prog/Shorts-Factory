@@ -37,6 +37,21 @@ jobs:
           node tests/test_link_pipeline_ui.cjs
           node tests/test_workflow.cjs
           node tests/test_convert_only_ui.cjs
+      - name: Simple studio browser flow
+        env:
+          LINK_PIPELINE_CHROMIUM: /usr/bin/google-chrome
+          LINK_PIPELINE_SMOKE_OUT: /tmp/shorts-factory-browser-smoke
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          node tests/test_link_pipeline_browser.cjs
+      - name: Save browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simple-studio-browser
+          path: /tmp/shorts-factory-browser-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Check Dockerfile build
         run: docker build -t shorts-factory-test .
       - name: Test full container upload and export

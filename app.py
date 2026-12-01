@@ -54,6 +54,9 @@ MAX_FULL_UPLOAD = max(MAX_UPLOAD, int(os.getenv("MAX_FULL_UPLOAD_MB", "8192")) *
 MEDIA_COOKIE = "shorts_media_access"
 MEDIA_TOKEN = secrets.token_urlsafe(32)
 PASSWORD = os.getenv("APP_PASSWORD", "")
+# Temporary open access is an explicit deployment choice. Preserve the saved
+# password so the same service can be locked again without replacing a secret.
+PASSWORD_REQUIRED = os.getenv("APP_REQUIRE_PASSWORD", "true").strip().lower() != "false"
 HOSTED = bool(os.getenv("RAILWAY_PROJECT_ID") or os.getenv("RENDER") or os.getenv("HOSTED_MODE"))
 EXECUTOR = ThreadPoolExecutor(max_workers=max(1, min(2, int(os.getenv("WORKERS", "1")))))
 LOCK = threading.RLock()
@@ -94,6 +97,8 @@ app = FastAPI(title="Shorts Factory", docs_url=None, redoc_url=None, openapi_url
 
 
 def protect(x_access_key: str | None):
+    if not PASSWORD_REQUIRED:
+        return
     if HOSTED and not PASSWORD:
         raise HTTPException(503, "Administrator must set APP_PASSWORD before processing uploads.")
     if PASSWORD and not hmac.compare_digest(x_access_key or "", PASSWORD):
@@ -185,6 +190,13 @@ def public_job(job: dict) -> dict:
                         and (output / clip.get("file", "")).is_file()}
                        for clip in job.get("clips", [])]
     public["available_exports"] = sum(clip["available"] for clip in public["clips"])
+    if job.get("mode") == "brand_only":
+        public["workflow_mode"] = "automatic" if workflow.automatic_workflow(job) else "review"
+        # A visual advisory never changes whether a verified file is ready.
+        # Actual codec, complete duration and audio checks run in the encoder.
+        public["download_ready"] = bool(job.get("status") == "completed" and any(
+            clip["available"] and clip.get("technical", {}).get("verified") is True
+            for clip in public["clips"]))
     source = job.get("source")
     public["source_available"] = bool(
         job.get("status") in ("completed", "awaiting_review") and source and Path(source).is_file()
@@ -283,7 +295,9 @@ def cleanup_stored_sources():
         updates = {}
         source = Path(job.get("source") or "")
         if job.get("resume_supported") and job.get("mode") == "brand_only":
-            if job.get("status") in ACTIVE_JOB_STATUSES:
+            automatic_pending = (job.get("status") == "awaiting_review" and
+                                 workflow.automatic_workflow(job))
+            if job.get("status") in ACTIVE_JOB_STATUSES or automatic_pending:
                 if job.get("cancel_requested"):
                     shutil.rmtree(folder / ".work", ignore_errors=True)
                     shutil.rmtree(folder / "outputs", ignore_errors=True)
@@ -292,7 +306,11 @@ def cleanup_stored_sources():
                 elif durable_source(job) or job.get("source_url"):
                     updates.update(status="queued", stage="queued", progress=1,
                                    resume_count=int(job.get("resume_count", 0)) + 1,
-                                   note="Resuming this video after a server restart.")
+                                   note="Finishing your video automatically." if automatic_pending else
+                                        "Resuming this video after a server restart.")
+                    if automatic_pending:
+                        updates.update(workflow_mode="automatic", review_before_render=False,
+                                       render_requested=True)
                     resume.append(job["id"])
                 else:
                     updates.update(status="interrupted", retryable=True,
@@ -599,6 +617,7 @@ def process_brand_only(job_id: str):
         source = persist_source(job_id, source)
         update_job(job_id, source=str(source), pipeline_workspace=str(source.parent), resume_supported=True)
         job = read_job(job_id)
+        automatic = workflow.automatic_workflow(job)
         signature = workflow.processing_signature(job)
         report(status="rendering", progress=8,
                    note="Branding full video; keeping all original seconds and audio...")
@@ -630,17 +649,23 @@ def process_brand_only(job_id: str):
                     workflow.checkpoint_write(folder, "scan", signature, auto_scan)
                 from quality_review import automatic_cleanup_policy
                 cleanup_policy = automatic_cleanup_policy(auto_scan, approved_masks,
-                    already_reviewed=bool(job.get("cleanup_selection_reviewed")))
+                    already_reviewed=bool(job.get("cleanup_selection_reviewed")), unattended=automatic)
                 if cleanup_policy["blocked_regions"]:
                     auto_scan["review_candidates"] = list(auto_scan.get("review_candidates", [])) + [
                         {**region, "confidence": 100, "reason": "large_automatic_area",
-                         "message": "This large automatic area needs your review before repair."}
+                         "message": "This area was left unchanged to preserve the picture." if automatic else
+                                    "This large automatic area needs your review before repair."}
                         for region in cleanup_policy["blocked_regions"]]
                 processing_warnings.extend(reason["message"] for reason in cleanup_policy["reasons"])
+                if automatic and (cleanup_policy["blocked_regions"] or cleanup_policy["reasons"]):
+                    LOGGER.info("Automatic cleanup for %s selected %d regions, skipped %d regions and recorded %d advisories",
+                                job_id, len(cleanup_policy["automatic_regions"]),
+                                len(cleanup_policy["blocked_regions"]), len(cleanup_policy["reasons"]))
                 # Manual selections supplement the full-video scan. Previously
                 # a single manual box silently discarded every automatic region.
                 if job.get("cleanup_authorized") and not job.get("cleanup_selection_reviewed"):
-                    combined = merge_cleanup_regions(approved_masks, cleanup_policy["automatic_regions"])
+                    combined = (normalize_masks(approved_masks + cleanup_policy["automatic_regions"])
+                                if automatic else merge_cleanup_regions(approved_masks, cleanup_policy["automatic_regions"]))
                     if job.get("logo_already_embedded"):
                         reference = folder / "brand.png"
                         try:
@@ -652,7 +677,8 @@ def process_brand_only(job_id: str):
                                 crop_top=job["crop_top"], crop_bottom=job["crop_bottom"])
                             auto_scan["existing_logo_protected"] = True
                             auto_scan["protected_region_count"] = len(combined) - len(safe)
-                            approved_masks = merge_cleanup_regions(approved_masks, safe)
+                            approved_masks = (normalize_masks(approved_masks + [box for box in safe if box not in approved_masks])
+                                              if automatic else merge_cleanup_regions(approved_masks, safe))
                         except (OSError, ValueError):
                             processing_warnings.append(
                                 "The selected existing logo could not be located from its profile. Automatic repairs were skipped to preserve it; manual cleanup areas still apply.")
@@ -661,6 +687,7 @@ def process_brand_only(job_id: str):
                         approved_masks = combined
                 if auto_scan.get("review_candidates") and not job.get("cleanup_selection_reviewed"):
                     processing_warnings.append(
+                        "Uncertain graphics were preserved because they could be part of the original scene." if automatic else
                         "Some graphics could not be distinguished reliably from the scene. Check the final video and mark any remaining areas for cleanup.")
                 if auto_scan.get("possible_existing_bajo_logo") and not job.get("logo_already_embedded"):
                     processing_warnings.append(
@@ -671,6 +698,7 @@ def process_brand_only(job_id: str):
                 if (not approved_masks and auto_scan.get("suspected_prior_branding")
                         and not job.get("cleanup_selection_reviewed")):
                     processing_warnings.append(
+                        "No reliable cleanup areas were found; uncertain graphics were preserved." if automatic else
                         "Old branding may still be visible. No reliable cleanup area was found; mark the remaining graphic manually.")
                 report(source_scan=auto_scan,
                            cleanup_regions_applied=approved_masks, cleanup_mode=cleanup_mode)
@@ -678,7 +706,7 @@ def process_brand_only(job_id: str):
                 auto_scan = {"error": "scan_unavailable"}
                 from quality_review import automatic_cleanup_policy
                 cleanup_policy = automatic_cleanup_policy(auto_scan, approved_masks,
-                    already_reviewed=bool(job.get("cleanup_selection_reviewed")))
+                    already_reviewed=bool(job.get("cleanup_selection_reviewed")), unattended=automatic)
                 processing_warnings.append(
                     "Automatic overlay analysis failed. Unwanted logos may remain; inspect before publishing.")
                 report(source_scan={"error":"scan_unavailable"},
@@ -687,14 +715,20 @@ def process_brand_only(job_id: str):
             try:
                 job["caption_cues"] = workflow.normalize_cues(job.get("caption_cues", []), before["duration"])
             except ValueError as exc:
-                # Keep the replacement and its proposed text available for
-                # correction, rather than encoding cues beyond its ending.
-                workflow.atomic_json(folder / "captions.json", {
-                    "cues": job.get("caption_cues", []), "language": job.get("caption_language", "")})
-                report(status="awaiting_review", stage="awaiting_review", progress=24,
-                       source_duration=before["duration"], source_width=before["width"], source_height=before["height"],
-                       note="Review caption timing for this video: " + str(exc))
-                return
+                if automatic:
+                    # Stale edits cannot force an automatic replacement into
+                    # an editor or place captions beyond this video's ending.
+                    job.update(caption_cues=[], captions_edited=False, caption_language="")
+                    update_job(job_id, caption_cues=[], captions_edited=False, caption_language="")
+                    signature = workflow.processing_signature(job)
+                    processing_warnings.append("Caption timing was regenerated for this video's duration.")
+                else:
+                    workflow.atomic_json(folder / "captions.json", {
+                        "cues": job.get("caption_cues", []), "language": job.get("caption_language", "")})
+                    report(status="awaiting_review", stage="awaiting_review", progress=24,
+                           source_duration=before["duration"], source_width=before["width"], source_height=before["height"],
+                           note="Review caption timing for this video: " + str(exc))
+                    return
         captions_path = None
         follow_banner = None
         language = ""
@@ -751,7 +785,7 @@ def process_brand_only(job_id: str):
         report(source_duration=before["duration"], source_width=before["width"], source_height=before["height"],
                caption_count=len(cues), caption_language=language, cleanup_review=cleanup_policy)
         forced_review = bool(cleanup_policy.get("requires_review"))
-        if forced_review or (job.get("review_before_render") and not job.get("render_requested")):
+        if not automatic and (forced_review or (job.get("review_before_render") and not job.get("render_requested"))):
             report(status="awaiting_review", progress=44, stage="awaiting_review",
                    note=("Automatic cleanup found uncertain or extensive areas. Review the selected repairs before rendering."
                          if forced_review else "Review this video's cleanup areas and captions, then render your MP4."),
@@ -874,7 +908,8 @@ def process_brand_only(job_id: str):
         with LOCK:
             require_link_running(job_id)
             report(status="completed", progress=100,
-                   note="Finished video needs your review." if quality["status"] == "needs_review" else "Full-length branded video ready.",
+                   note="Your finished video is ready to download." if automatic else
+                        ("Finished video needs your review." if quality["status"] == "needs_review" else "Full-length branded video ready."),
                    clips=[clip], review=review, zip_file=None,
                    quality_review=quality, review_approved=False,
                    cleanup_status=technical["source_cleanliness"],
@@ -925,6 +960,7 @@ async def submit_brand_only(
     keep_existing_text: bool = Form(False),
     preserve_existing_subtitles: bool = Form(False),
     remove_old_logos: bool = Form(True),
+    workflow_mode: str = Form("automatic"),
     review_before_render: bool = Form(False),
     caption_vocabulary: str = Form("", max_length=1500),
     performance_permission: str = Form("unknown"),
@@ -942,7 +978,15 @@ async def submit_brand_only(
     x_access_key: str | None = Header(default=None),
 ):
     protect(x_access_key)
-    if not rights_acknowledged:
+    if workflow_mode not in ("automatic", "review"):
+        raise HTTPException(400, "Choose automatic processing or the optional editor.")
+    automatic = workflow_mode == "automatic"
+    if automatic:
+        review_before_render = False
+        # Starting this requested cleanup is the editing instruction. It does
+        # not assert ownership or mark any rights acknowledgement as verified.
+        cleanup_authorized = bool(cleanup_authorized or auto_cleanup or cleanup_regions not in ("[]", ""))
+    if not rights_acknowledged and not automatic:
         raise HTTPException(400, "Acknowledge that branding does not grant monetization or reposting rights.")
     if logo_position not in POSITIONS:
         raise HTTPException(400, "Choose a valid logo position.")
@@ -1019,10 +1063,11 @@ async def submit_brand_only(
                 "keep_existing_text": keep_existing_text,
                 "preserve_existing_subtitles": preserve_existing_subtitles,
                 "remove_old_logos": remove_old_logos,
+                "workflow_mode": workflow_mode,
                 "review_before_render": review_before_render,
                 "caption_vocabulary": caption_vocabulary,
                 "resume_supported": True,
-                "rights_acknowledged": True,
+                "rights_acknowledged": bool(rights_acknowledged),
                 "performance_permission": performance_permission,
                 "release_reference": release_reference.strip(),
                 "cleanup_regions": masks,
@@ -1247,8 +1292,8 @@ def health():
 
 @app.get("/api/config")
 def config():
-    return {"protected": bool(PASSWORD) or HOSTED,
-            "needs_setup": HOSTED and not bool(PASSWORD),
+    return {"protected": PASSWORD_REQUIRED and (bool(PASSWORD) or HOSTED),
+            "needs_setup": PASSWORD_REQUIRED and HOSTED and not bool(PASSWORD),
             "max_upload_mb": MAX_UPLOAD // MIB,
             "max_full_upload_mb": MAX_FULL_UPLOAD // MIB,
             "video_upload_chunk_bytes": video_uploads.CHUNK_SIZE,

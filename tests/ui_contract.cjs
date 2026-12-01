@@ -16,7 +16,7 @@ for (const id of ["results", "clipsGrid", "clipQueue", "featuredVideo", "feature
   "newProjectBtn", "activePanel", "createForm", "editorHeadline", "preflightPanel", "preflightChecks", "preflightState",
   "reviewPanel", "reviewStatus", "reframeBtn", "reframeFocus", "reframePermission", "reframeStatus",
   "brandQuick", "brandBatchFiles", "brandBatchDrop", "brandBatchBrowse", "brandOnlyProfile",
-  "brandBatchSubmit", "brandRightsAcknowledged", "brandBatchStatus", "brandOnlyPosition",
+  "brandBatchSubmit", "brandBatchStatus", "brandOnlyPosition",
   "brandCropTop", "brandCropBottom", "brandOnlyRights", "brandOnlyAudio", "brandOnlyOriginality",
   "resultsTitle", "galleryTitle", "reframeTool", "watermarkPreviewImg",
   "watermarkDemo", "brandLogoSize", "brandLogoOpacity",
@@ -26,7 +26,7 @@ for (const id of ["results", "clipsGrid", "clipQueue", "featuredVideo", "feature
   "brandPerformancePermission", "brandReleaseReference", "cleanupVideo",
   "cleanupDrawLayer", "cleanupVideoShell", "cleanupSeek", "cleanupSeekPanel",
   "cleanupPlay", "cleanupSuggest", "cleanupClear", "cleanupApplySuggestions",
-  "cleanupAuthorized", "cleanupInfo", "cleanupGraphics",
+  "cleanupInfo", "cleanupGraphics",
   "cleanupPreviewBtn", "cleanupPreviewNotice", "cleanupProcessedResult",
   "cleanupBeforeFrame", "cleanupAfterFrame"]) {
   assert.ok(ids.includes(id), "Review studio lacks: " + id);
@@ -81,7 +81,7 @@ assert.ok(html.includes('Bajo Mundo TV · Original logo'), "Original channel log
 
 assert.ok(script.includes("renderCleanupBoxes"), "Visual cleanup box drawing must be wired");
 assert.ok(script.includes('form.append("cleanup_regions"'), "Cleanup geometry must reach the backend");
-assert.ok(script.includes('form.append("cleanup_authorized"'), "Cleanup rights confirmation must reach the backend");
+assert.ok(script.includes('form.append("cleanup_authorized"'), "Requested cleanup authorization must reach the backend");
 assert.ok(script.includes("/api/cleanup/suggest"), "Smart OCR suggestion endpoint not wired");
 assert.ok(backend.includes('@app.post("/api/cleanup/suggest")'), "Smart overlay suggestions route missing");
 
@@ -91,7 +91,7 @@ assert.ok(script.includes('form.append("auto_cleanup"'), "Auto cleanup selection
 assert.ok(script.includes('cleanAndRebrandSaved'), "Saved source cleanup action must be wired");
 assert.ok(backend.includes('@app.post("/api/jobs/{job_id}/clean-rebrand"'), "Saved-video rebrand API missing");
 assert.ok(script.includes('featuredPoster").classList.add("hidden")'), "Hide preview poster during playback to prevent doubled image");
-assert.ok(script.includes('cleanup_status'), "Add source graphic cleanup status to editor");
+assert.ok(script.includes('source_scan'), "Keep graphic cleanup details available in the optional editor");
 
 assert.ok(backend.includes('@app.post("/api/cleanup/preview")'), "Processed frame preview API is missing");
 assert.ok(script.includes('renderActualCleanupFrame'), "Processed before/after comparison must be wired");
@@ -99,3 +99,13 @@ assert.ok(script.includes('context.drawImage(video'), "Preview must capture the 
 assert.ok(script.includes('response.headers.get("X-Cleanup-Applied")'), "Preview must show how many areas were actually modified");
 assert.ok(html.includes('ORIGINAL VIDEO · NOT CLEANED'), "Original preview must be unambiguously labeled");
 assert.ok(html.includes('BEFORE · source footage') && html.includes('AFTER · real FFmpeg cleanup'), "Comparative preview labels absent");
+
+
+for (const removed of ["brandRightsAcknowledged", "cleanupAuthorized", "reviewBeforeRender", "jobCleanupPermission"]) {
+  assert.ok(!ids.includes(removed), "Simple workflow must not restore a mandatory prompt: " + removed);
+}
+for (const optional of ["brandSettings", "automaticDelivery", "cleanupOutcome"]) {
+  const tag=html.match(new RegExp('<details[^>]*id="'+optional+'"[^>]*>'))?.[0];
+  assert.ok(tag && !/\sopen(?:\s|=|>)/.test(tag), optional+" must start collapsed");
+}
+assert.ok(ids.includes("resultsDescription"), "Finished download needs a clear result description");

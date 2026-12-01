@@ -60,6 +60,42 @@ class TemporalGeometryTests(unittest.TestCase):
         self.assertTrue(automatic_cleanup_policy({"analysis_complete": False})["requires_review"])
         self.assertTrue(automatic_cleanup_policy({"ocr_available": False})["requires_review"])
 
+    def test_unattended_analysis_finishes_with_reliable_regions_without_requesting_review(self):
+        small = {"x": 3, "y": 4, "w": 12, "h": 8}
+        large = {"x": 30, "y": 50, "w": 35, "h": 25}
+        result = automatic_cleanup_policy({"regions": [small, large], "analysis_complete": False,
+            "review_candidates": [{"x": 70, "y": 10, "w": 9, "h": 19, "confidence": 84}]}, unattended=True)
+        self.assertFalse(result['requires_review'])
+        self.assertTrue(result['review_recommended'])
+        self.assertEqual(result['automatic_regions'], [small])
+        self.assertEqual(result['blocked_regions'], [large])
+
+    def test_unattended_limits_count_and_concurrent_area_including_manual_regions(self):
+        sequential = [{'x': 5, 'y': 5, 'w': 10, 'h': 10, 'start': n, 'end': n + 1}
+                      for n in range(20)]
+        result = automatic_cleanup_policy({'regions': sequential}, unattended=True)
+        self.assertEqual(len(result['automatic_regions']), 12)
+        self.assertEqual(len(result['blocked_regions']), 8)
+        self.assertFalse(result['requires_review'])
+        manual = [{'x': 0, 'y': 0, 'w': 20, 'h': 30}]
+        candidates = [{'x': x, 'y': 50, 'w': 20, 'h': 30} for x in (0, 30, 60)]
+        result = automatic_cleanup_policy({'regions': candidates}, manual, unattended=True)
+        self.assertEqual(result['automatic_regions'], candidates[:1])
+        self.assertEqual(manual, [{'x': 0, 'y': 0, 'w': 20, 'h': 30}])
+
+    def test_unattended_overlapping_boxes_never_expand_union_or_apply_double_repair(self):
+        horizontal = {'x': 10, 'y': 10, 'w': 40, 'h': 10, 'start': 0, 'end': 10}
+        vertical = {'x': 40, 'y': 10, 'w': 10, 'h': 40, 'start': 0, 'end': 10}
+        result = automatic_cleanup_policy({'regions': [horizontal, vertical]}, unattended=True)
+        self.assertEqual(result['automatic_regions'], [horizontal])
+        self.assertEqual(result['blocked_regions'], [vertical])
+        manual = [{'x': 10, 'y': 10, 'w': 10, 'h': 10}]
+        result = automatic_cleanup_policy({'regions': [horizontal]}, manual, unattended=True)
+        self.assertEqual(result['automatic_regions'], [])
+        later = {**horizontal, 'start': 10, 'end': 20}
+        self.assertEqual(automatic_cleanup_policy({'regions': [horizontal, later]}, unattended=True)[
+            'automatic_regions'], [horizontal, later])
+
     def test_native_shape_in_upper_band_is_reviewed_not_automatically_erased(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = []

@@ -15,23 +15,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# This fixture has known synthetic graphics. Exercise explicit selection when
-# the production policy correctly asks for review instead of repairing blindly.
-render_fixture_review() {
-  python - "$2" "$DIR/review-masks.json" <<'PY'
-import json,sys
-job=json.load(open(sys.argv[1]))
-assert job["status"] == "awaiting_review"
-assert job["source_available"]
-assert job.get("cleanup_review", {}).get("requires_review") or job.get("review_before_render")
-json.dump(job.get("cleanup_regions_applied", job.get("cleanup_regions", [])), open(sys.argv[2], "w"))
-PY
-  curl -fsS -H "X-Access-Key: $TOKEN" \
-    -F "cleanup_regions=<$DIR/review-masks.json" -F "cleanup_authorized=true" \
-    "$URL/api/jobs/$1/render" > "$DIR/review-render.json"
-  python -c 'import json,sys; j=json.load(open(sys.argv[1])); assert j["status"]=="queued" and j["cleanup_selection_reviewed"]' "$DIR/review-render.json"
-}
-
 docker run -d --name "$NAME" -p 127.0.0.1:18781:8080 \
   -e APP_PASSWORD="$TOKEN" -e WHISPER_MODEL=tiny -e JOB_TTL_HOURS=48 \
   -v "$VOLUME":/data shorts-factory-test >/dev/null
@@ -285,18 +268,16 @@ code="$(curl -sS -o /dev/null -w '%{http_code}' \
   -F "video=@$DIR/source.mp4" -F "rights_acknowledged=true" \
   "$URL/api/brand-only")"
 test "$code" = "401"
-code="$(curl -sS -H "X-Access-Key: $TOKEN" -o /dev/null -w '%{http_code}' \
-  -F "video=@$DIR/source.mp4" \
-  "$URL/api/brand-only")"
-test "$code" = "400"
+# The automatic path needs only the source and chosen style. Do not silently
+# approve a paused review in this test: any such pause is now a regression.
 curl -fsS -H "X-Access-Key: $TOKEN" \
   -F "video=@$DIR/source.mp4" -F "brand_id=bajo-mundo" \
-  -F "rights_acknowledged=true" -F "logo_position=top_right" \
+  -F "logo_position=top_right" \
   -F "logo_size=33" -F "logo_opacity=90" \
   -F "subtitle_mode=none" -F "subtitle_style=show" \
   -F "follow_banner=true" -F "performance_permission=unknown" \
   -F 'cleanup_regions=[{"x":5,"y":5,"w":20,"h":10}]' \
-  -F "cleanup_authorized=true" -F "auto_cleanup=true" \
+  -F "auto_cleanup=true" \
   -F "rights=unknown" -F "audio_rights=unknown" \
   "$URL/api/brand-only" > "$DIR/brand-submit.json"
 brand_id="$(python - "$DIR/brand-submit.json" <<'PY'
@@ -321,9 +302,7 @@ PY
   if [[ "$brand_state" == "completed" ]]; then
     full_done=1
     break
-  elif [[ "$brand_state" == "awaiting_review" ]]; then
-    render_fixture_review "$brand_id" "$DIR/brand-job.json"
-  elif [[ "$brand_state" == "failed" ]]; then
+  elif [[ "$brand_state" == "awaiting_review" || "$brand_state" == "failed" ]]; then
     cat "$DIR/brand-job.json"
     exit 1
   fi
@@ -334,6 +313,9 @@ python - "$DIR/brand-job.json" <<'PY'
 import json,sys
 job=json.load(open(sys.argv[1]))
 assert job["mode"] == "brand_only"
+assert job["workflow_mode"] == "automatic"
+assert job["download_ready"] is True
+assert not job["review_approved"], "Automatic delivery must not invent a user approval"
 assert job["zip_file"] is None, "Do not duplicate MP4 storage for batch branding"
 assert len(job["clips"]) == 1
 assert job["clips"][0]["technical"]["verified"]
@@ -403,9 +385,7 @@ PY
 )"
   if [[ "$state" == "completed" ]]; then
     rebrand_ok=1; break
-  elif [[ "$state" == "awaiting_review" ]]; then
-    render_fixture_review "$rebrand_id" "$DIR/rebrand-job.json"
-  elif [[ "$state" == "failed" ]]; then
+  elif [[ "$state" == "awaiting_review" || "$state" == "failed" ]]; then
     cat "$DIR/rebrand-job.json"; exit 1
   fi
   sleep 2
@@ -444,8 +424,7 @@ for _ in $(seq 1 45); do
   curl -fsS -H "X-Access-Key: $TOKEN" \
     "$URL/api/jobs/$existing_text_id" > "$DIR/existing-text.json"
   state="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$DIR/existing-text.json")"
-  if [[ "$state" == "awaiting_review" ]]; then render_fixture_review "$existing_text_id" "$DIR/existing-text.json"; fi
-  if [[ "$state" == "completed" || "$state" == "failed" ]]; then break; fi
+  if [[ "$state" == "completed" || "$state" == "failed" || "$state" == "awaiting_review" ]]; then break; fi
   sleep 2
 done
 python - "$DIR/existing-text.json" <<'PY'
@@ -637,5 +616,48 @@ with zipfile.ZipFile(io.BytesIO(request(job_path + "/files/shorts_factory_export
     assert "clip_01.mp4" not in archive.namelist()
     assert "clip_01_focus_left_01.mp4" in archive.namelist()
 print("Mounted ClipConvert authentication and confirmed-save cleanup passed.")
+PY
+
+# Open access is explicit and reversible. Keep the same saved password while
+# checking that a fresh client needs no login for the studio or converter.
+docker rm -f "$NAME" >/dev/null
+docker run -d --name "$NAME" -p 127.0.0.1:18781:8080 \
+  -e APP_PASSWORD="$TOKEN" -e APP_REQUIRE_PASSWORD=false -e HOSTED_MODE=1 \
+  -e WHISPER_MODEL=tiny -v "$VOLUME":/data shorts-factory-test >/dev/null
+ready=0
+for _ in $(seq 1 30); do
+  if curl -fsS --max-time 3 "$URL/healthz" >/dev/null 2>&1; then
+    ready=1; break
+  fi
+  sleep 1
+done
+test "$ready" = "1"
+python - "$URL" "$brand_id" <<'PY'
+import sys
+import httpx
+base,job_id=sys.argv[1:]
+with httpx.Client(base_url=base,timeout=60) as client:
+    config=client.get('/api/config').json()
+    assert config['protected'] is False and config['needs_setup'] is False,config
+    for path in ('/convert','/api/jobs','/api/brands','/clipconvert/','/clipconvert/api/config'):
+        response=client.get(path)
+        assert response.status_code==200,(path,response.status_code,response.text[:200])
+    assert client.post('/api/media-session').status_code==204
+    path=f'/api/jobs/{job_id}'
+    before=client.get(path).json()
+    assert before['download_ready'] and before['source_available'],before
+    prepared=client.post(path+'/downloads',json={'filename':'clip_01.mp4'})
+    assert prepared.status_code==201,prepared.text
+    receipt=prepared.json()
+    assert client.post(receipt['confirm_url'],json={}).status_code==409
+    transferred=client.get(receipt['download_url'])
+    assert transferred.status_code==200 and len(transferred.content)==receipt['bytes']
+    assert client.get(path).json()['source_available']
+    confirmed=client.post(receipt['confirm_url'],json={})
+    assert confirmed.status_code==200,confirmed.text
+    assert confirmed.json()['job']['available_exports']==0
+    assert confirmed.json()['job']['source_available'] is False
+    assert client.get(path+'/files/clip_01.mp4').status_code==404
+print('Password-free studio, converter and confirmed-save cleanup passed.')
 PY
 echo "Shorts Factory container smoke test passed."

@@ -21,13 +21,15 @@ from cleanup_preservation import protected_logo_rectangles
 from overlay_cleanup import _ocr_languages, _sample_frame, mask_active, normalize_masks
 
 
-def automatic_cleanup_policy(scan, manual_regions=(), *, already_reviewed=False):
+def automatic_cleanup_policy(scan, manual_regions=(), *, already_reviewed=False, unattended=False):
     """Gate ambiguous or expensive automatic repairs before encoding.
 
     Manual choices are authoritative and are never enlarged, rejected or
     mutated by this policy. A reviewed selection disables automatic additions;
     rerunning a detector cannot silently restore an area the person removed.
     Missing legacy completeness fields are not treated as a failed scan.
+    Unattended processing keeps a conservative subset of reliable regions and
+    records the remaining uncertainty as advisory information, never a prompt.
     """
     if already_reviewed:
         return {"automatic_regions": [], "requires_review": False, "reasons": [],
@@ -77,6 +79,56 @@ def automatic_cleanup_policy(scan, manual_regions=(), *, already_reviewed=False)
             scan.get("unapplied_region_count", 0)):
         reasons.append({"code": "incomplete_auto_analysis",
                         "message": "The automatic analysis could not fully prepare the requested edits. Review the video before rendering."})
+    if unattended:
+        # Repair repeated graphics first. The original ordering is the stable
+        # tie-breaker; the detector already ranks persistent evidence. Do not
+        # replace separate boxes with their bounding union: that can erase
+        # untouched corners between overlapping detections.
+        ranked = sorted(enumerate(allowed), key=lambda entry: (
+            -(entry[1].get("end", 14400) - entry[1].get("start", 0)), entry[0]))
+        selected = []
+
+        def peak_area(regions):
+            events = []
+            for box in regions:
+                area = box["w"] * box["h"]
+                events.extend(((box.get("start", 0), area), (box.get("end", 14400), -area)))
+            active = peak = 0
+            for _stamp, delta in sorted(events):
+                active += delta
+                peak = max(peak, active)
+            return peak
+
+        for _index, box in ranked:
+            proposed = manual + selected + [box]
+            overlaps = any(intersection_area(box, chosen) > 0 and
+                           max(box.get("start", 0), chosen.get("start", 0)) <
+                           min(box.get("end", 14400), chosen.get("end", 14400))
+                           for chosen in manual + selected)
+            try:
+                normalize_masks(proposed)
+                bounded = not overlaps and len(selected) < 12 and peak_area(proposed) <= 1200
+            except ValueError:
+                bounded = False
+            if bounded:
+                selected.append(box)
+            else:
+                blocked.append(box)
+        if len(selected) < len(allowed) and not any(reason["code"] in (
+                "complex_auto_regions", "large_combined_auto_area") for reason in reasons):
+            reasons.append({"code": "overlapping_auto_regions", "count": len(allowed) - len(selected),
+                            "message": "Overlapping or excessive automatic repairs were skipped to preserve the picture."})
+        messages = {
+            "large_auto_region": "Large uncertain repair areas were left unchanged to preserve the picture.",
+            "complex_auto_regions": "The most persistent graphic areas were selected for automatic cleanup.",
+            "large_combined_auto_area": "Simultaneous automatic repairs were limited to preserve the picture.",
+            "uncertain_auto_graphic": "Uncertain scene graphics were left unchanged.",
+            "incomplete_auto_analysis": "Cleanup used the reliable areas found before analysis finished.",
+        }
+        reasons = [{**reason, "message": messages.get(reason["code"], reason["message"])} for reason in reasons]
+        return {"automatic_regions": selected, "requires_review": False,
+                "review_recommended": bool(reasons), "reasons": reasons,
+                "blocked_regions": blocked, "policy": "bounded-auto-v2"}
     return {"automatic_regions": allowed, "requires_review": bool(reasons), "reasons": reasons,
             "blocked_regions": blocked, "policy": "bounded-auto-v1"}
 

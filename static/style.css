@@ -706,3 +706,47 @@ padding:9px 12px;background:#1e2227;color:#ebd5b6;margin:10px 0}
 .job-review-editor h2,.automatic-delivery p,.automatic-delivery small{overflow-wrap:anywhere}
 body.reviewing-job #results,body.reviewing-job #activePanel{display:none!important}.job-review-editor .section-top>div{display:block;min-width:0;flex:1}.job-review-editor .section-top h2{font-size:23px;line-height:1.3;margin:10px 0}.job-review-editor .section-top p{margin:6px 0}.job-review-editor .workflow-actions .primary-small-btn{height:auto;min-height:42px;white-space:normal;line-height:1.5;flex:0 1 auto;max-width:100%;padding:11px 16px}
 @media(max-width:500px){.job-review-editor .workflow-actions .primary-small-btn{width:100%;flex-basis:100%}.job-review-editor .section-top h2{font-size:21px}}
+
+
+/* Simple automatic workflow: source, progress, then the finished download. */
+.brand-quick-grid{grid-template-columns:minmax(0,1fr)}
+.brand-quick>.brand-settings{margin-top:22px}
+.brand-quick-footer{margin-top:20px}
+.brand-settings>summary{padding:15px 18px;gap:5px}
+.brand-settings>summary strong{font-size:13px}
+.brand-settings>summary small{font-size:11px}
+.brand-settings>summary span{position:absolute;right:18px;top:16px}
+.brand-settings>summary{position:relative;padding-right:100px}
+.brand-link-source textarea{min-height:72px;line-height:1.6;font-size:15px}
+.brand-link-source .automatic-style-note{margin-top:16px;color:#d8ebca}
+.source-use-note{flex-basis:100%;color:#8fa69c;font-size:11px;line-height:1.6}
+.automatic-delivery{padding:13px 18px;background:transparent;border-color:#2d4038;margin-top:18px}
+.automatic-delivery>summary{cursor:pointer;color:#b9cdbd;font-size:12px;font-weight:650}
+.automatic-delivery[open]>summary{margin-bottom:13px}
+.cleanup-outcome>summary{cursor:pointer;font-size:13px;font-weight:750;color:#c2d5c5}
+.cleanup-outcome[open]>summary{margin-bottom:17px}
+.simple-result .review-stage{grid-template-columns:minmax(0,1fr)}
+.simple-result .stage-side,.simple-result .gallery-heading,.simple-result #clipsGrid,
+.simple-result #savedSmartClean,.simple-result .stage-meta-actions,.simple-result .results-count{display:none!important}
+.simple-result .stage-media{height:420px}
+.simple-result .stage-main{max-width:850px;width:100%;margin:auto}
+.simple-result .stage-meta-kicker,.simple-result .stage-play-wrap>span{display:none}
+.simple-result .stage-meta{padding:14px 18px}
+.simple-result .stage-meta h3{font-size:15px}
+.simple-result .cleanup-outcome{margin-top:20px;padding:15px 18px;background:#121c21;border-color:#2e423b}
+.simple-result .results-heading{align-items:center}
+.simple-result .result-actions{flex-direction:row-reverse}
+.simple-result .download-all{font-size:14px;padding:16px 22px}
+body.has-results:not(.show-editor) .automatic-delivery{display:none}
+#pageConvert .brand-quick-head{display:none}
+#pageConvert .brand-quick{margin-top:0;padding:25px}
+#pageConvert .brand-source-switch{margin-bottom:16px}
+#pageConvert .converter-heading h1{font-size:clamp(30px,3.2vw,45px)}
+@media(max-width:750px){
+ .simple-result .stage-media{height:360px}
+ .simple-result .result-actions{flex-direction:column-reverse}
+ .simple-result .result-actions button{width:100%}
+ #pageConvert .brand-quick{padding:18px}
+ .brand-link-source{padding:17px}
+ .brand-settings>summary{padding-right:85px}
+}

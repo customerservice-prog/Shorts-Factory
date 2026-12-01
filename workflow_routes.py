@@ -22,7 +22,7 @@ BOOL_FIELDS = {"logo_already_embedded", "follow_banner", "keep_existing_text", "
                "remove_old_logos", "auto_cleanup", "cleanup_authorized", "review_before_render", "rights_acknowledged"}
 INT_FIELDS = {"logo_size", "logo_opacity", "crop_top", "crop_bottom"}
 TEXT_FIELDS = {"brand_id", "logo_position", "subtitle_mode", "subtitle_style", "cleanup_mode", "caption_vocabulary",
-               "performance_permission", "release_reference", "rights", "audio_rights", "originality"}
+               "performance_permission", "release_reference", "rights", "audio_rights", "originality", "workflow_mode"}
 
 
 def boolean(value):
@@ -47,6 +47,11 @@ def settings_update(studio, original, form):
         for key in TEXT_FIELDS:
             if key in form:
                 result[key] = str(form[key])
+        if result.get("workflow_mode", "automatic") not in ("automatic", "review"):
+            raise ValueError("Choose automatic processing or the optional editor.")
+        if workflow.automatic_workflow(result):
+            result["workflow_mode"] = "automatic"
+            result["review_before_render"] = False
         if "preserve_existing_subtitles" in form:
             result["keep_existing_text"] = result["preserve_existing_subtitles"]
         elif "keep_existing_text" in form:
@@ -68,7 +73,10 @@ def settings_update(studio, original, form):
             result["preserve_existing_subtitles"] = True
             result["subtitle_mode"] = "none"
         if (result.get("auto_cleanup") or result.get("cleanup_regions")) and not result.get("cleanup_authorized"):
-            raise ValueError("Confirm your permission to edit these graphics.")
+            if workflow.automatic_workflow(result):
+                result["cleanup_authorized"] = True
+            else:
+                raise ValueError("Confirm your permission to edit these graphics.")
         if "caption_cues" in form:
             result["caption_cues"] = workflow.normalize_cues(form["caption_cues"], float(result.get("source_duration") or 14400))
             result["captions_edited"] = True
@@ -137,7 +145,7 @@ def install_workflow_routes(app, studio):
                 # A generic retry may propose edits, but only the review
                 # action can approve a newly selected cleanup plan.
                 record["cleanup_selection_reviewed"] = False
-                record["review_before_render"] = True
+                record["review_before_render"] = not workflow.automatic_workflow(record)
             brand = studio.brand_path(record.get("brand_id", "bajo-mundo"))
             if brand is None:
                 raise HTTPException(400, "Choose a channel logo.")
@@ -153,7 +161,7 @@ def install_workflow_routes(app, studio):
                           status="queued", stage="queued", progress=1, note="Queued with your saved video settings.",
                           created_at=now, updated_at=now, resume_supported=True, resume_count=0, cancel_requested=False,
                           render_requested=False, retryable=True, clips=[], review=None, warnings=[], zip_file=None,
-                          review_approved=False, rights_acknowledged=True)
+                          review_approved=False)
             old_captions = workflow.read_json(studio.job_dir(original["id"]) / "captions.json", {})
             if old_captions and retained_source and "caption_cues" not in form and record.get("subtitle_mode") == "auto":
                 record.update(caption_cues=old_captions.get("cues", []), captions_edited=True,

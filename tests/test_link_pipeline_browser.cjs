@@ -18,6 +18,7 @@ const savedPresets = [];
 const sourceFixture = path.join(out,'source.mp4');
 require('node:child_process').execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','testsrc2=size=320x180:rate=6:duration=6','-c:v','libx264','-pix_fmt','yuv420p',sourceFixture]);
 let rejectNext = false;
+let passwordProtected = true;
 let capacityActive = 1;
 let capacityFree = 3*1073741824;
 let uploadAllocations = 0;
@@ -36,7 +37,7 @@ function rawBody(req) { return new Promise(resolve => { const chunks=[];req.on('
 function body(req) { return rawBody(req).then(value=>value.toString()); }
 function fields(raw) { const data={};for(const m of raw.matchAll(/name="([^"]+)"\r\n\r\n([\s\S]*?)\r\n--/g)) data[m[1]]=m[2];return data; }
 function freshJob() { counter++;return {id:'link'+counter,source_type:'link',source_provider:'facebook',mode:'brand_only',status:'downloading',stage:'converting',progress:12,filename:'Concert performance '+counter,created_at:Date.now()/1000,updated_at:Date.now()/1000,clips:[],clip_count:1,clip_length:18,zip_file:null,source_available:true,note:'Converting the full source video…'}; }
-function doneJob(job) { Object.assign(job,{status:'completed',stage:'completed',progress:100,note:'Your branded MP4 is ready.',updated_at:Date.now()/1000,available_exports:1,
+function doneJob(job) { Object.assign(job,{status:'completed',workflow_mode:'automatic',download_ready:true,stage:'completed',progress:100,note:'Your branded MP4 is ready.',updated_at:Date.now()/1000,available_exports:1,
   quality_review:{status:'needs_review',findings:[{code:'old_graphic',start:4,end:5,message:'Inspect a possible remaining graphic'}]},auto_cleanup:true,cleanup_mode:'deep',source_scan:{mode:'deep',sampled_frames:36,planned_samples:48,scan_budget_exhausted:true,review_candidates:[
     {x:10,y:10,w:5,h:5,start:2,end:4},
     {x:5,y:40,w:80,h:12,start:2,end:5,reason:'large_automatic_area',message:'Review this large area before repairing it.'},
@@ -87,9 +88,9 @@ const server = http.createServer(async(req,res)=>{
   }
   if(u.pathname==='/clipconvert/')return send(200,coreAsset('index.html'),'text/html');
   if(u.pathname.startsWith('/clipconvert/assets/')){const name=path.basename(u.pathname);if(['main.js','site.css','favicon.svg'].includes(name))return send(200,coreAsset(name),name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'image/svg+xml');}
-  if(u.pathname==='/api/config') return send(200,{protected:true,needs_setup:false,max_upload_mb:500,max_full_upload_mb:8192,video_upload_chunk_bytes:16777216});
+  if(u.pathname==='/api/config') return send(200,{protected:passwordProtected,needs_setup:false,max_upload_mb:500,max_full_upload_mb:8192,video_upload_chunk_bytes:16777216});
   const sourceRequest=/^\/api\/jobs\/[^/]+\/source$/.test(u.pathname);
-  if(u.pathname.startsWith('/api/')&&req.headers['x-access-key']!==password&&!(sourceRequest&&(req.headers.cookie||'').includes('fixture_media=yes'))) return send(401,{detail:'Incorrect access password'});
+  if(passwordProtected&&u.pathname.startsWith('/api/')&&req.headers['x-access-key']!==password&&!(sourceRequest&&(req.headers.cookie||'').includes('fixture_media=yes'))) return send(401,{detail:'Incorrect access password'});
   if(sourceRequest)return send(200,fs.readFileSync(sourceFixture),'video/mp4');
   if(u.pathname==='/api/jobs') return send(200,{jobs:records});
   if(u.pathname==='/api/studio-status') return send(200,{ready:true,queue:{queued:0,active:capacityActive,capacity:{receiving_count:0}},storage:{free_bytes:capacityFree,total_bytes:5*1073741824,reserved_bytes:1073741824},warnings:[]});
@@ -158,16 +159,16 @@ async function overflow(page,label) {
     await uniqueIds(page);
     assert.equal(await page.locator('#brandWorkspace').evaluate(e=>e.parentElement.id),'converterPipelineMount');
     assert.equal(await page.locator('#brandSettings').evaluate(e=>e.open),false);
+    assert.equal(await page.locator('#automaticDelivery').evaluate(e=>e.open),false);
     assert.equal(await page.locator('#cleanupMode').inputValue(),'deep');
-    assert.match(await page.locator('#brandLinkHint').textContent(),/One-hour recordings supported/);
+    assert.match(await page.locator('#brandLinkHint').textContent(),/Videos up to 1 hour/);
     assert.equal(await page.locator('#converterFrame').getAttribute('src'),null);
     assert.equal(await page.locator('#accessPassword').inputValue(),'');
     await page.locator('#capacityDetails').filter({hasText:'3.0 GB'}).waitFor();
     assert.equal(await page.locator('#autoSaveEnabled').isChecked(),false);
     assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
     await page.locator('#brandLinks').fill('https://youtu.be/abcdefghijk\nhttps://www.facebook.com/reel/123456789');
-    await page.locator('#cleanupAuthorized').check();
-    await page.locator('#brandRightsAcknowledged').check();
+    assert.equal(await page.locator('#brandBatchSubmit').isEnabled(),true,'A valid link starts without confirmation checkboxes');
     await page.locator('#brandSettings>summary').click();
     await page.locator('#cleanupMode').selectOption('standard');
     assert.match(await page.locator('#brandSettingsSummary').textContent(),/Standard cleanup/);
@@ -203,21 +204,28 @@ async function overflow(page,label) {
     for(const key of ['auto_cleanup','follow_banner'])assert.equal(submissions[0][key],'true');
     assert.equal(submissions[0].subtitle_mode,'auto');
     assert.equal(submissions[0].cleanup_mode,'deep');
+    assert.equal(submissions[0].workflow_mode,'automatic');
+    assert.equal(submissions[0].review_before_render,'false');
+    assert.equal(submissions[0].rights_acknowledged,'false');
     assert.equal(await page.locator('#pipelineCancel').isVisible(),true);
     await page.screenshot({path:path.join(out,'desktop-progress.png'),fullPage:true});
     doneJob(records[0]);
     await visible(page,'results');
     assert.equal(await page.locator('#activePanel').isVisible(),false);
-    assert.match(await page.locator('#downloadAll').textContent(),/Download full MP4/);
+    assert.match(await page.locator('#downloadAll').textContent(),/Download finished video/);
     assert.equal(await page.locator('#downloadAll').isEnabled(),true);
     assert.equal(await page.locator('#stageDuration').textContent(),'1:00:00');
+    assert.equal(await page.locator('#jobReviewEditor').isVisible(),false,'Completion does not open the editing workflow');
     await visible(page,'cleanupOutcome');
+    assert.equal(await page.locator('#cleanupOutcome').evaluate(e=>e.open),false,'Technical details are optional and collapsed');
+    await page.screenshot({path:path.join(out,'desktop-finished.png'),fullPage:true});
+    await page.locator('#cleanupOutcome>summary').click();
     assert.match(await page.locator('#cleanupOutcomeTitle').textContent(),/Deep cleanup · limited scan/);
     assert.match(await page.locator('#cleanupOutcomeSummary').textContent(),/36 of 48 planned frames sampled/);
     assert.match(await page.locator('#cleanupOutcomeSummary').textContent(),/2 areas repaired before branding/);
     assert.match(await page.locator('#cleanupOutcomeSummary').textContent(),/4 uncertain areas flagged for review/);
     await page.locator('#qualityFindings').filter({hasText:'possible remaining graphic'}).waitFor();
-    assert.equal(await page.locator('#approveResult').isVisible(),true);
+    assert.equal(await page.locator('#approveResult').isVisible(),false,'Automatic video downloads require no approval');
     await page.locator('#editResult').click();
     await visible(page,'jobReviewEditor');
     await page.waitForFunction(()=>document.getElementById('jobSourceVideo').videoWidth===320);
@@ -359,7 +367,6 @@ async function overflow(page,label) {
     await page.setViewportSize({width:1440,height:1080});
     await page.locator('#navCreate').click();
     await page.locator('#brandBatchFiles').setInputFiles(sourceFixture);
-    await page.locator('#cleanupAuthorized').check();await page.locator('#brandRightsAcknowledged').check();
     capacityActive=1;
     await page.locator('#brandBatchSubmit').click();
     await page.locator('#brandBatchStatus').filter({hasText:'Waiting to upload'}).waitFor();
@@ -383,6 +390,44 @@ async function overflow(page,label) {
     assert.equal(brandUploadBodies[0].upload_id,brandUploadBodies[1].upload_id,'Capacity retry must reuse the same staged bytes');
     assert.deepEqual(errors,[]);
     fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({result:'PASS',submissions:submissions.length,browser:browser.version(),screenshots:fs.readdirSync(out).filter(x=>x.endsWith('.png')),errors},null,2));
-    console.log('PASS: desktop/mobile branded and convert-only MP3/MP4 flows, presets, preserved cleanup, candidate/crop/timing/caption review, busy/space upload waits and cancellation, and staged-upload reuse without branding.');
+    passwordProtected=false;
+    savedPresets[0].settings.reviewBeforeRender=true;
+    const publicContext=await browser.newContext({viewport:{width:1440,height:1080}});
+    const publicPage=await publicContext.newPage();
+    publicPage.on('pageerror',err=>errors.push(err.message));
+    const publicRequestStart=requests.length;
+    await publicPage.goto(base+'/convert');
+    await publicPage.locator('#systemState').filter({hasText:'Engine ready'}).waitFor();
+    await visible(publicPage,'brandLinks');
+    assert.equal(await publicPage.locator('#authModal').isVisible(),false,'Public studio opens without a password');
+    assert.equal(await publicPage.locator('#brandSettings').evaluate(e=>e.open),false,'Old styles cannot expand optional settings');
+    assert.equal(await publicPage.locator('#jobReviewEditor').isVisible(),false);
+    await publicPage.locator('#brandLinks').fill('https://youtu.be/abcdefghijk');
+    assert.equal(await publicPage.locator('#brandBatchSubmit').isEnabled(),true);
+    await publicPage.screenshot({path:path.join(out,'public-simple-form.png'),fullPage:true});
+    await publicPage.locator('#brandBatchSubmit').click();
+    await visible(publicPage,'activePanel');
+    assert.equal(submissions.at(-1).workflow_mode,'automatic');
+    assert.equal(submissions.at(-1).review_before_render,'false','Saved manual-review preference cannot interrupt a new automatic job');
+    const publicJob=records[0];
+    publicJob.status='awaiting_review';publicJob.workflow_mode='automatic';publicJob.note='Legacy review prompt';
+    await publicPage.locator('#progressNote').filter({hasText:'Continuing automatic'}).waitFor();
+    assert.equal(await publicPage.locator('#jobReviewEditor').isVisible(),false,'A legacy review state never opens the caption editor');
+    assert.equal(await publicPage.locator('#pipelineReview').isVisible(),false);
+    doneJob(publicJob);await visible(publicPage,'results');
+    assert.equal(await publicPage.locator('#downloadAll').isEnabled(),true);
+    assert.equal(await publicPage.locator('#cleanupOutcome').evaluate(e=>e.open),false);
+    assert.equal(await publicPage.locator('#captionCueRows').isVisible(),false);
+    assert.equal(await publicPage.locator('#approveResult').isVisible(),false);
+    await publicPage.screenshot({path:path.join(out,'public-simple-finished.png'),fullPage:true});
+    await publicPage.locator('#navConvert').click();
+    await publicPage.locator('#converterOnlyMode').click();
+    await visible(publicPage,'converterFrame');
+    await publicPage.frameLocator('#converterFrame').locator('#videoUrl').waitFor({state:'visible'});
+    assert.equal(await publicPage.locator('#authModal').isVisible(),false,'Convert-only also opens without a password');
+    assert.ok(requests.slice(publicRequestStart).filter(item=>item.url.startsWith('/api/')).every(item=>item.access===null));
+    assert.deepEqual(errors,[],'No browser errors in public or protected flows');
+    await publicContext.close();
+    console.log('PASS: public/protected simple automatic branded and convert-only MP3/MP4 flows, presets, preserved cleanup, candidate/crop/timing/caption review, busy/space upload waits and cancellation, and staged-upload reuse without branding.');
   } finally { await browser.close();server.close(); }
 })().catch(error=>{console.error(error);server.close();process.exitCode=1});

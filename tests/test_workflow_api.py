@@ -41,7 +41,7 @@ class WorkflowApiTests(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.headers = {'X-Access-Key': 'workflow-test'}
         self.settings = {'rights_acknowledged': 'true', 'brand_id': 'bajo-mundo',
-                         'review_before_render': 'true', 'subtitle_mode': 'none'}
+                         'workflow_mode': 'review', 'review_before_render': 'true', 'subtitle_mode': 'none'}
 
     def upload(self, **extra):
         response = self.client.post('/api/brand-only', headers=self.headers,
@@ -180,6 +180,106 @@ class WorkflowApiTests(unittest.TestCase):
                                     data={'cleanup_regions': '[]'})
         self.assertEqual(response.status_code, 202, response.text)
         self.assertTrue(studio.read_job(jid)['cleanup_selection_reviewed'])
+
+    def test_automatic_cleanup_finishes_with_conservative_plan_and_advisory_findings(self):
+        jid = self.upload(workflow_mode='automatic', rights_acknowledged='false',
+                          auto_cleanup='true', cleanup_authorized='false')
+        small = {'x': 2, 'y': 4, 'w': 12, 'h': 8, 'start': 0, 'end': 10}
+        large = {'x': 30, 'y': 50, 'w': 35, 'h': 25, 'start': 0, 'end': 10}
+        uncertain = {'x': 70, 'y': 5, 'w': 10, 'h': 10, 'confidence': 85}
+        scan = {'regions': [small, large], 'analysis_complete': False, 'ocr_available': True,
+                'sampled_frames': 8, 'review_candidates': [uncertain]}
+        observed = {}
+
+        def render(_source, target, _logo, **options):
+            observed.update(options)
+            target.write_bytes(b'verified complete video')
+            return {'verified': True, 'captions_added': False, 'cleanup_region_count': 1}
+
+        quality = {'status': 'needs_review', 'visual_certified': False,
+                   'findings': [{'code': 'partial_analysis', 'start': 0}]}
+        with patch.object(studio, 'probe_media', return_value={'duration': 10, 'width': 320,
+                 'height': 180, 'has_audio': False}), \
+                patch.object(studio, 'suggest_text_masks', return_value=scan), \
+                patch.object(studio, 'brand_full_video', render), \
+                patch('quality_review.review_rendered_video', return_value=quality), \
+                patch.object(studio, 'risk_review', return_value={'clip_reviews': [{}], 'source_findings': []}):
+            studio.process_brand_only(jid)
+        job = studio.read_job(jid)
+        self.assertEqual(job['status'], 'completed', job['note'])
+        self.assertEqual(observed['cleanup_regions'], [small])
+        self.assertFalse(job['cleanup_review']['requires_review'])
+        self.assertFalse(job['review_approved'])
+        self.assertFalse(job['quality_review']['visual_certified'])
+        self.assertFalse(job['rights_acknowledged'])
+        self.assertTrue(studio.public_job(job)['download_ready'])
+        self.assertEqual(self.client.post(f'/api/jobs/{jid}/downloads', headers=self.headers,
+                                         json={'filename': 'clip_01.mp4'}).status_code, 201)
+
+    def test_legacy_paused_jobs_resume_once_but_explicit_editor_opt_in_stays_paused(self):
+        legacy = self.upload()
+        manual = self.upload()
+        cancelled = self.upload()
+        for jid in (legacy, manual, cancelled):
+            self.review_ready(jid)
+        old = studio.read_job(legacy)
+        old.pop('workflow_mode')
+        studio.save_job(old)
+        studio.update_job(cancelled, workflow_mode='automatic', cancel_requested=True)
+        self.executor.submit.reset_mock()
+        studio.cleanup_stored_sources()
+        studio.cleanup_stored_sources()
+        self.assertEqual(studio.read_job(legacy)['status'], 'queued')
+        self.assertEqual(studio.read_job(legacy)['workflow_mode'], 'automatic')
+        self.assertFalse(studio.read_job(legacy)['review_before_render'])
+        self.assertFalse(studio.read_job(legacy).get('cleanup_selection_reviewed', False))
+        self.assertTrue(studio.durable_source(studio.read_job(legacy)).exists())
+        self.assertEqual(studio.read_job(manual)['status'], 'awaiting_review')
+        self.assertEqual(studio.read_job(cancelled)['status'], 'cancelled')
+        self.assertIsNone(studio.durable_source(studio.read_job(cancelled)))
+        self.executor.submit.assert_called_once_with(studio.run_queued_job, legacy)
+
+    def test_automatic_stale_captions_regenerate_without_opening_editor(self):
+        jid = self.upload(workflow_mode='automatic', subtitle_mode='auto')
+        studio.update_job(jid, captions_edited=True,
+                          caption_cues=[{'start': 12, 'end': 15, 'text': 'Wrong recording'}])
+        words = [{'start': 1, 'end': 2, 'text': 'Current words'}]
+
+        def render(_source, target, _logo, **options):
+            target.write_bytes(b'verified complete video')
+            return {'verified': True, 'captions_added': True, 'cleanup_region_count': 0}
+
+        with patch.object(studio, 'probe_media', return_value={'duration': 5, 'width': 320,
+                 'height': 180, 'has_audio': True}), \
+                patch.object(studio, 'transcribe', return_value=(words, 'es')) as transcribe, \
+                patch.object(studio, 'brand_full_video', render), \
+                patch('quality_review.review_rendered_video', return_value={'status': 'passed', 'findings': []}), \
+                patch.object(studio, 'risk_review', return_value={'clip_reviews': [{}], 'source_findings': []}):
+            studio.process_brand_only(jid)
+        job = studio.read_job(jid)
+        self.assertEqual(job['status'], 'completed', job['note'])
+        transcribe.assert_called_once()
+        cues = workflow.read_json(studio.job_dir(jid) / 'captions.json')['cues']
+        self.assertEqual(cues, [{'start': 1, 'end': 2, 'text': 'Current words'}])
+        self.assertFalse(job['captions_edited'])
+        self.assertTrue(studio.public_job(job)['download_ready'])
+
+    def test_download_ready_requires_completed_verified_and_existing_output(self):
+        jid = self.upload(workflow_mode='automatic')
+        output = studio.job_dir(jid) / 'outputs'
+        output.mkdir()
+        path = output / 'clip_01.mp4'
+        path.write_bytes(b'verified video')
+        studio.update_job(jid, status='completed', quality_review={'status': 'needs_review'},
+                          clips=[{'file': 'clip_01.mp4', 'technical': {'verified': True}}])
+        self.assertTrue(studio.public_job(studio.read_job(jid))['download_ready'])
+        studio.update_job(jid, status='failed')
+        self.assertFalse(studio.public_job(studio.read_job(jid))['download_ready'])
+        studio.update_job(jid, status='completed', clips=[{'file': 'clip_01.mp4', 'technical': {'verified': False}}])
+        self.assertFalse(studio.public_job(studio.read_job(jid))['download_ready'])
+        studio.update_job(jid, clips=[{'file': 'clip_01.mp4', 'technical': {'verified': True}}])
+        path.unlink()
+        self.assertFalse(studio.public_job(studio.read_job(jid))['download_ready'])
 
     def test_retry_preserves_settings_and_original_export_but_not_its_receipts(self):
         jid = self.upload(logo_size='36', follow_banner='true')

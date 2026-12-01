@@ -24,6 +24,15 @@ SIGNATURE_KEYS = (
 )
 
 
+def automatic_workflow(job):
+    """Only an explicit editor opt-in may interrupt the normal video flow.
+
+    Older records inherited ``review_before_render`` from saved channel
+    settings. That legacy flag must not strand them in the former editor.
+    """
+    return job.get("workflow_mode") != "review"
+
+
 def atomic_json(path: Path, value):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
@@ -117,8 +126,9 @@ def reset_source_edits(job, supplied=()):
     if "caption_cues" not in supplied:
         for key in ("caption_cues", "captions_edited", "caption_language", "caption_count", "transcript"):
             job.pop(key, None)
-    if (("cleanup_regions" in supplied and job.get("cleanup_regions")) or
-            ("caption_cues" in supplied and job.get("caption_cues"))):
+    if (not automatic_workflow(job) and
+            (("cleanup_regions" in supplied and job.get("cleanup_regions")) or
+            ("caption_cues" in supplied and job.get("caption_cues")))):
         job["review_before_render"] = True
     return job
 

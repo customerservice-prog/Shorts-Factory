@@ -2,7 +2,7 @@
   "use strict";
   const presetKeys = ["brandId", "logoPosition", "logoSize", "logoOpacity", "logoAlreadyEmbedded",
     "textMode", "subtitleStyle", "followBanner", "autoCleanup", "cleanupMode", "cropTop", "cropBottom",
-    "preserveExistingSubtitles", "removeOldLogos", "reviewBeforeRender", "captionVocabulary"];
+    "preserveExistingSubtitles", "removeOldLogos", "captionVocabulary"];
 
   function presetSettings(value) {
     const result = {};
@@ -20,18 +20,19 @@
       autoCleanup: job.auto_cleanup !== false, cleanupMode: job.cleanup_mode || "deep",
       cropTop: job.crop_top || 0, cropBottom: job.crop_bottom || 0,
       preserveExistingSubtitles: Boolean(job.preserve_existing_subtitles || job.keep_existing_text),
-      removeOldLogos: job.remove_old_logos !== false, reviewBeforeRender: Boolean(job.review_before_render),
+      removeOldLogos: job.remove_old_logos !== false, reviewBeforeRender: false, workflowMode: "automatic",
       captionVocabulary: job.caption_vocabulary || ""
     };
   }
 
   function needsQualityReview(job) {
+    if (job.workflow_mode !== "review") return false;
     if (job.review_approved === true || job.quality_review?.approved === true || job.quality_review?.approved_at) return false;
     return job.quality_review?.status !== "passed";
   }
 
   function automaticCandidate(job) {
-    return job?.status === "completed" && !needsQualityReview(job) &&
+    return job?.status === "completed" && job.download_ready !== false && !needsQualityReview(job) &&
       (job.clips || []).some(clip => clip.available !== false && clip.downloaded !== true);
   }
 
@@ -105,7 +106,7 @@
   // Background polling never prompts for folder access or silently replaces a file.
   async function saveAutomatic(options) {
     const {directory, job, clip, request, saveToHandle, signal} = options;
-    if (!automaticCandidate(job)) throw new Error("Review this video before automatic saving.");
+    if (!automaticCandidate(job)) throw new Error("This video is not ready for automatic saving.");
     if (!await permission(directory, false)) {
       const error = new Error("Reconnect your download folder to continue automatic saving.");
       error.code = "folder_permission";
