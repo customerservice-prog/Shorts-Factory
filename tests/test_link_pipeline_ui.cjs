@@ -28,7 +28,7 @@ function element() {
     appendChild(child) { child.parentElement = this; this.children.push(child); },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
-    pause() {}, focus() {}, scrollIntoView() {},
+    pause() {}, load() {}, focus() {}, scrollIntoView() {},
     addEventListener(type, callback) { this.listeners[type] = callback; }
   };
 }
@@ -41,7 +41,7 @@ function harness({clock} = {}) {
   };
   const body = element();
   const context = {
-    document: {getElementById: get, createElement: element, body}, URL, FormData, Headers, console,
+    document: {getElementById: get, createElement: element, querySelectorAll: () => [], body}, URL, FormData, Headers, console,
     setTimeout: () => 0, clearTimeout() {}, AbortController, DOMException,
     Date: clock ? class extends Date { static now() { return clock.now; } } : Date,
     window: {
@@ -55,10 +55,10 @@ function harness({clock} = {}) {
     presetsLoaded = true; capacityLastChecked = Date.now();
     globalThis.pipeline = {
       parseBrandLinks, setBrandSourceMode, brandSettingsSnapshot, brandForm,
-      validateBrandSettings, updateBrandBatchButton, submitBrandLinks,
+      validateBrandSettings, updateBrandBatchButton, submitBrandLinks, applyChannelSettings,
       cancelLinkProcessing, submitBrandBatch, waitForProcessingCapacity, isJobActive, historyMarkup, renderProgress, showPage, openConverter,
       cleanupOutcome, renderCleanupOutcome, selectedCleanupMode, updateCleanupModeDescription,
-      allowedCleanupBox, clock, setupCleanupEditor,
+      allowedCleanupBox, clock, setupCleanupEditor, renderResults, selectClip, download, jobDownloadReady,
       openJobEditor, inspectReviewCandidate, addReviewCandidate, candidateSelection, reviewedSettings, withVideoUpload,
       setApi(value) { api = value; },
       setUploader(value) { withVideoUpload = value; },
@@ -88,7 +88,7 @@ function harness({clock} = {}) {
     brandLinks: "https://www.youtube.com/watch?v=abcdefghijk"
   };
   for (const [key, value] of Object.entries(values)) get(key).value = value;
-  for (const id of ["brandFollowBanner", "autoCleanup", "cleanupAuthorized", "brandRightsAcknowledged", "removeOldLogos"])
+  for (const id of ["brandFollowBanner", "autoCleanup", "removeOldLogos"])
     get(id).checked = true;
   context.pipeline.setState({profiles: [{id: "bajo-mundo", name: "Bajo Mundo TV"}]});
   return {api: context.pipeline, get, body};
@@ -130,7 +130,10 @@ function job(id = "link-job") {
     assert.equal(form.auto_cleanup, "true");
     assert.equal(form.cleanup_mode, "deep", "New videos use expanded cleanup by default");
     assert.equal(form.follow_banner, "true");
-    assert.equal(form.rights_acknowledged, "true");
+    assert.equal(form.rights_acknowledged, "false", "The automatic action does not invent verified source rights");
+    assert.equal(form.cleanup_authorized, "true", "Starting the branded workflow instructs its cleanup step");
+    assert.equal(form.workflow_mode, "automatic");
+    assert.equal(form.review_before_render, "false");
     get("brandLogoSize").value = "15";
     assert.equal(asObject(api.brandForm(settings, false)).logo_size, "35", "Queued jobs keep their settings snapshot");
     const existingText = asObject(api.brandForm(settings, true));
@@ -240,13 +243,39 @@ function job(id = "link-job") {
     api.updateBrandBatchButton();
     assert.equal(get("brandBatchSubmit").disabled, true, "A hidden old upload cannot submit a link job");
     get("brandLinks").value = "https://youtu.be/abcdefghijk";
-    get("cleanupAuthorized").checked = false;
     api.updateBrandBatchButton();
-    assert.equal(get("brandBatchSubmit").disabled, true);
-    get("cleanupAuthorized").checked = true;
-    api.updateBrandBatchButton();
-    assert.equal(get("brandBatchSubmit").disabled, false);
-    assert.match(get("brandBatchSubmit").textContent, /Create my branded video/);
+    assert.equal(get("brandBatchSubmit").disabled, false, "A valid link alone enables the automatic workflow");
+    assert.match(get("brandBatchSubmit").textContent, /Create finished video/);
+    api.applyChannelSettings({reviewBeforeRender:true});
+    const recovered=asObject(api.brandForm(api.brandSettingsSnapshot(),false));
+    assert.equal(recovered.review_before_render,"false","An old saved style must not restore a blocking review step");
+    assert.equal(recovered.workflow_mode,"automatic");
+    api.setApi(async()=>{throw new Error("Automatic progress must not load captions or open an editor");});
+    api.renderProgress({...job(),status:"awaiting_review",note:"Old approval prompt"});
+    assert.equal(get("pipelineReview").hidden,true);
+    assert.match(get("progressNote").textContent,/Continuing automatic/);
+    assert.equal(api.state().reviewRegions.length,0);
+    api.renderProgress({...job(),status:"awaiting_review",workflow_mode:"review",note:"Explicit manual pause"});
+    assert.equal(get("pipelineReview").hidden,false,"An explicitly selected manual workflow can open its editor, but not automatically");
+    assert.equal(get("progressNote").textContent,"Explicit manual pause");
+  }
+  {
+    const {api,get}=harness(),requests=[];
+    const current={...job(),status:"completed",download_ready:false,source_available:true,
+      quality_review:{status:"needs_review"},clips:[{file:"final.mp4",available:true,title:"Finished video",start:0,length:60}]};
+    api.setState({jobs:[current],selected:current.id});
+    api.setApi(async(path)=>{requests.push(path);throw new Error("Fixture has no media");});
+    api.renderResults(current);
+    assert.equal(get("downloadAll").disabled,true,"The main download obeys the server's technical readiness flag");
+    assert.equal(get("stageDownload").disabled,true,"The player download obeys the same readiness flag");
+    await api.download(current.id,"final.mp4");
+    assert.equal(requests.some(path=>path.endsWith("/downloads")),false,"A stale click cannot request a receipt for an unready export");
+    current.download_ready=true;api.renderResults(current);
+    assert.equal(get("downloadAll").disabled,false,"Readiness changes refresh the existing result, including a still-advisory quality report");
+    assert.equal(get("stageDownload").disabled,false);
+    delete current.download_ready;api.renderResults(current);
+    assert.equal(get("downloadAll").disabled,false,"Older completed exports without a readiness flag keep working");
+    assert.equal(get("stageDownload").disabled,false);
   }
   {
     const {api, get} = harness();

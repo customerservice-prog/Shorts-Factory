@@ -629,7 +629,7 @@
     return ({
       queued: "Queued", downloading: "Converting link", analyzing: fullVideo ? "Analyzing video" : "Finding highlights",
       rendering: fullVideo ? "Rendering video" : "Editing shorts",
-      completed: "Ready", awaiting_review: "Review before render", failed: "Failed", interrupted: "Interrupted", cancelled: "Cancelled"
+      completed: "Ready", awaiting_review: "Preparing your video", failed: "Failed", interrupted: "Interrupted", cancelled: "Cancelled"
     })[status] || "Unknown";
   }
 
@@ -643,6 +643,10 @@
 
   function availableExports(job) {
     return (job?.clips || []).filter(clipAvailable).length;
+  }
+
+  function jobDownloadReady(job) {
+    return job?.mode !== "brand_only" || (job.status === "completed" && job.download_ready !== false);
   }
 
   function cleanupOutcome(job) {
@@ -700,7 +704,8 @@
       fromLink && job.status === "downloading" ? "Converting your video link" :
       fromLink ? "Creating your full branded video" :
       job.mode === "brand_only" ? "Branding your full video" : "Creating your shorts";
-    $("progressNote").textContent = job.error || job.note || "Processing...";
+    $("progressNote").textContent = job.status === "awaiting_review" && job.workflow_mode !== "review" ?
+      "Continuing automatic cleanup and branding…" : job.error || job.note || "Processing...";
     $("progressPercent").textContent = (job.progress || 0) + "%";
     $("progressFill").style.width = (job.progress || 0) + "%";
     ["step1", "step2", "step3", "step4"].forEach((id, index) => {
@@ -716,13 +721,12 @@
     $("pipelineNewVideo").hidden = !fromLink || isJobActive(job);
     const retryable = ["failed", "interrupted", "cancelled"].includes(job.status);
     $("pipelineRetry").hidden = !retryable;
-    $("pipelineReview").hidden = job.status !== "awaiting_review";
+    $("pipelineReview").hidden = job.status !== "awaiting_review" || job.workflow_mode !== "review";
     $("pipelineRetry").textContent = fromLink && job.retryable !== false ? "Retry with these settings" : "Upload original and retry";
     $("pipelineRetryUploadLabel").hidden = !retryable || (fromLink && job.retryable !== false);
-    if (job.status === "awaiting_review" && reviewLoadedId !== job.id) void openJobEditor(job);
     $("pipelineProgressHint").textContent = fromLink && isJobActive(job) ?
       (linkBatchIds.includes(job.id) && linkBatchIds.length > 1 ? linkBatchIds.length + " videos queued. Follow every video in My exports." :
-        "The final branded MP4 will appear here when processing finishes.") : "";
+        "Cleanup, captions and your logo are applied automatically. Your finished MP4 will appear here.") : "";
   }
 
   function historyMarkup(job) {
@@ -781,7 +785,7 @@
       '<h3 title="' + esc(clip.title) + '">' + esc(clip.title) + '</h3>' +
       '<div class="clip-stats"><span>◷ ' + startTime + ' in source</span><span>▣ ' + captions + '</span></div>' +
       '<div class="clip-buttons"><button type="button" data-preview="' + esc(clip.file) + '">▶ Watch clip</button>' +
-      '<button class="download" type="button" data-download="' + esc(clip.file) + '">↓ MP4</button></div></div></article>';
+      '<button class="download" type="button" data-download="' + esc(clip.file) + '"' + (jobDownloadReady(job) ? '' : ' disabled') + '>↓ MP4</button></div></div></article>';
   }
 
   function buildQueueItem(job, clip, index) {
@@ -807,7 +811,7 @@
     }
     renderCleanupOutcome(job);
     showingNewProject = false;
-    const fingerprint = job.id + "/" + job.source_available + "/" +
+    const fingerprint = job.id + "/" + job.source_available + "/" + job.download_ready + "/" +
       (job.clips || []).map(c => c.file + "/" + clipAvailable(c)).join("|");
     const previousFile = selectedJobId === job.id ? lastDisplayedClipFile : null;
     selectedJobId = job.id;
@@ -819,8 +823,14 @@
     document.body.classList.remove("show-editor");
     $("editorHeadline").textContent = "Create highlight clips instead";
     const fullVideo = job.mode === "brand_only";
-    $("resultsTitle").textContent = fullVideo ? "Your full branded video" : "Meet your new shorts";
-    $("newProjectBtn").textContent = job.source_type === "link" ? "＋ Brand another link" : "＋ Brand full videos";
+    $("results").classList.toggle("simple-result", fullVideo);
+    const notesParent = fullVideo ? $("cleanupOutcome") : $("results");
+    if ($("reviewPanel").parentElement !== notesParent) notesParent.appendChild($("reviewPanel"));
+    $("resultsEyebrow").textContent = fullVideo ? "YOUR FINISHED VIDEO" : "YOUR EDITING STUDIO · EXPORTS READY";
+    $("resultsDescription").textContent = fullVideo ? "Your video is finished. Download the MP4 to your computer." : "Preview your clips and download your favorites.";
+    if (changedJob) { $("cleanupOutcome").open = false; $("reviewPanel").open = false; }
+    $("resultsTitle").textContent = fullVideo ? "Your video is ready" : "Meet your new shorts";
+    $("newProjectBtn").textContent = job.source_type === "link" ? "＋ Another link" : "＋ Another video";
     $("galleryTitle").textContent = fullVideo ? "Full-length export" : "All clips";
     $("reframeTool").classList.toggle("hidden", fullVideo);
     $("savedSmartClean").classList.remove("hidden");
@@ -831,8 +841,8 @@
       $("savedCleanSource").value = "";
       $("savedCleanState").textContent = "";
     }
-    $("downloadAll").textContent = fullVideo ? "↓ Download full MP4" : "↓ Download all ZIP";
-    $("downloadAll").disabled = availableExports(job) === 0;
+    $("downloadAll").textContent = fullVideo ? "↓ Download finished video" : "↓ Download all ZIP";
+    $("downloadAll").disabled = availableExports(job) === 0 || !jobDownloadReady(job);
     $("regenerateResult").hidden = !fullVideo || Boolean(job.source_available);
     $("regenerateResult").textContent = job.source_url ? "Regenerate from original link" : "Regenerate from original file";
     $("resultRetryUploadLabel").hidden = !fullVideo || Boolean(job.source_available) || Boolean(job.source_url);
@@ -842,9 +852,7 @@
     const dimensions = job.clips?.[0]?.technical || {};
     $("resultDimensions").textContent = dimensions.width && dimensions.height ? dimensions.width + " × " + dimensions.height : "Original picture size";
     $("galleryFormat").textContent = fullVideo ? "FULL VIDEO · MP4" : "VERTICAL CLIPS · MP4";
-    $("resultsTotal").textContent = fullVideo ?
-      (job.cleanup_status === "needs_visual_review" ?
-        "Full video · old graphics NEED REVIEW" : "Entire video preserved") :
+    $("resultsTotal").textContent = fullVideo ? "Full video · original audio" :
       (job.clips || []).length + " finished edits";
     $("warnings").innerHTML = (job.warnings || []).map(w => '<div class="warning">' + esc(w) + '</div>').join("");
     renderPublishingReview(job);
@@ -873,7 +881,7 @@
     renderSelectedReview(job);
     const clip = job.clips[index];
     const available = clipAvailable(clip);
-    $("stageDownload").disabled = !available;
+    $("stageDownload").disabled = !available || !jobDownloadReady(job);
     $("stageCoverDownload").disabled = !available;
     $("stagePlay").disabled = !available;
     $("stagePlayWrap").classList.toggle("hidden", !available);
@@ -881,7 +889,7 @@
     $("stageMedia").setAttribute("data-saved-message", available ? "" : "Saved to your computer · server copy removed");
     lastDisplayedClipFile = clip.file;
     const total = job.clips.length;
-    $("stageNumber").textContent = (job.mode === "brand_only" ? "VIDEO " : "CLIP ") + pad(index + 1);
+    $("stageNumber").textContent = job.mode === "brand_only" ? "FINISHED VIDEO" : "CLIP " + pad(index + 1);
     $("stageDuration").textContent = clock(clip.length);
     $("stagePosition").textContent = pad(index + 1) + " / " + pad(total);
     $("stageClipTitle").textContent = clip.title;
@@ -965,7 +973,7 @@
         }
         if (pendingCompletionId && jobs.some(j => j.id === pendingCompletionId && j.status === "completed")) {
           pendingCompletionId = null;
-          toast("Your video is ready! Open My exports to review.");
+          toast("Your finished video is ready to download.");
           setTimeout(() => $("results").scrollIntoView({ behavior: "smooth", block: "start" }), 80);
         }
       }
@@ -1089,6 +1097,10 @@
       return;
     }
     const job = jobs.find(item => item.id === jobId);
+    if (!jobDownloadReady(job)) {
+      toast("Your finished video is not ready to download yet.");
+      return;
+    }
     const clip = job?.clips?.find(item => item.file === file);
     if (clip && !clipAvailable(clip)) {
       toast("This export was saved to your computer and its server copy was removed.");
@@ -1354,8 +1366,6 @@
     const video = $("cleanupVideo");
     if (!brandBatchFiles.length || !video.videoWidth || video.readyState < 2)
       return toast("Select a video and play or scrub until the picture loads.");
-    if (cleanupRegions.length && !$("cleanupAuthorized").checked)
-      return toast("Confirm your permission to modify the selected old graphics.");
     if (cleanupPreviewBusy) return;
     cleanupPreviewBusy = true;
     invalidateCleanupPreview("Processing your selected frame with the same cleanup filter used for exports…");
@@ -1378,7 +1388,7 @@
       form.append("frame", image, "current-frame.jpg");
       form.append("timestamp", String(video.currentTime));
       form.append("cleanup_regions", JSON.stringify(cleanupRegions));
-      form.append("cleanup_authorized", $("cleanupAuthorized").checked ? "true" : "false");
+      form.append("cleanup_authorized", "true");
       form.append("cleanup_mode", selectedCleanupMode());
       form.append("brand_id", $("brandOnlyProfile").value);
       form.append("logo_position", $("brandOnlyPosition").value);
@@ -1698,6 +1708,7 @@
     else if ($("brandSubtitleMode").value === "auto") parts.push("Automatic captions");
     if ($("brandFollowBanner").checked) parts.push("Follow banner");
     $("brandSettingsSummary").textContent = parts.join(" · ");
+    $("brandAutomaticSummary").textContent = parts.join(" · ");
     updateCleanupModeDescription();
   }
 
@@ -1715,10 +1726,10 @@
     $("brandBatchDrop").classList.toggle("hidden", fromLink);
     $("brandQuickTitle").textContent = fromLink ? "Your link. Your finished video." : "Brand full videos. Automatically.";
     $("brandQuickDescription").textContent = fromLink ?
-      "Use Bajo Mundo TV's automatic style or customize it below. The full video is converted, edited, and prepared as one final MP4." :
+      "Paste your link and press Create finished video. Cleanup, your logo, captions and the follow banner are handled automatically." :
       "Select one video or a batch. Keep the complete footage and original audio, clean old graphics, and add your channel logo, speech captions, and a short follow banner.";
     if (changed) {
-      $("brandSettings").open = !fromLink;
+      $("brandSettings").open = false;
       $("brandBatchStatus").textContent = fromLink ?
         "Your finished branded videos will appear in My exports." :
         "Choose your videos and channel style, then create full-length MP4s.";
@@ -1747,12 +1758,13 @@
       followBanner: $("brandFollowBanner").checked,
       preserveExistingSubtitles: $("brandSubtitleMode").value === "existing",
       removeOldLogos: $("removeOldLogos").checked,
-      reviewBeforeRender: $("reviewBeforeRender").checked,
+      workflowMode: "automatic",
+      reviewBeforeRender: false,
       captionVocabulary: $("captionVocabulary").value,
       performancePermission: $("brandPerformancePermission").value,
       releaseReference: $("brandReleaseReference").value,
       cleanupRegions: brandSourceMode === "link" ? [] : cleanupRegions.map(region => ({...region})),
-      cleanupAuthorized: $("cleanupAuthorized").checked,
+      cleanupAuthorized: true,
       autoCleanup: $("autoCleanup").checked,
       cleanupMode: selectedCleanupMode(),
       cropTop: Number($("brandCropTop").value),
@@ -1760,16 +1772,13 @@
       rights: $("brandOnlyRights").value,
       audioRights: $("brandOnlyAudio").value,
       originality: $("brandOnlyOriginality").value,
-      rightsAcknowledged: $("brandRightsAcknowledged").checked
+      rightsAcknowledged: false
     };
   }
 
   function validateBrandSettings(settings, needsAutomaticCleanup) {
-    if (!settings.rightsAcknowledged) throw new Error("Acknowledge the publishing-rights notice.");
     if (![settings.cropTop, settings.cropBottom].every(n => Number.isInteger(n) && n >= 0 && n <= 25) ||
         settings.cropTop + settings.cropBottom > 40) throw new Error("Crop 0–25% per edge, maximum 40% combined.");
-    if ((settings.cleanupRegions.length || needsAutomaticCleanup) && !settings.cleanupAuthorized)
-      throw new Error("Confirm permission to convert the footage and modify its old graphics before continuing.");
   }
 
   function brandForm(settings, keepExistingText) {
@@ -1784,7 +1793,8 @@
     form.append("follow_banner", String(settings.followBanner));
     form.append("preserve_existing_subtitles", String(keepExistingText || settings.preserveExistingSubtitles));
     form.append("remove_old_logos", String(settings.removeOldLogos !== false));
-    form.append("review_before_render", String(Boolean(settings.reviewBeforeRender)));
+    form.append("workflow_mode", settings.workflowMode || "automatic");
+    form.append("review_before_render", "false");
     form.append("caption_vocabulary", settings.captionVocabulary || "");
     form.append("keep_existing_text", String(keepExistingText));
     form.append("performance_permission", settings.performancePermission);
@@ -1936,11 +1946,8 @@
     $("brandExistingTextFiles").disabled = brandBatchBusy;
     $("brandSubtitleStyle").disabled = textMode !== "auto";
     $("brandFollowBanner").disabled = false;
-    const needsAutoCleanup = $("autoCleanup").checked;
     const hasSource = fromLink ? !parsed.error : brandBatchFiles.length > 0;
-    b.disabled = brandBatchBusy || !hasSource ||
-      !$("brandRightsAcknowledged").checked ||
-      (needsAutoCleanup && !$("cleanupAuthorized").checked);
+    b.disabled = brandBatchBusy || !hasSource;
     $("brandBatchStop").hidden = !brandBatchBusy || !batchUploadController;
     $("brandBatchStop").disabled = Boolean(batchUploadController?.signal.aborted);
     $("brandSourceFile").disabled = brandBatchBusy;
@@ -1950,7 +1957,7 @@
       (parsed.error || parsed.urls.length + (parsed.urls.length === 1 ? " video link ready." : " video links ready.")) : "Paste a link to get started.";
     $("brandLinks").setAttribute("aria-invalid", String(Boolean($("brandLinks").value.trim() && parsed.error)));
     b.textContent = brandBatchBusy ? (fromLink ? "Starting your videos…" : "Uploading batch…") : fromLink ?
-      (parsed.urls.length > 1 ? "Create " + parsed.urls.length + " branded videos ↗" : "Create my branded video ↗") :
+      (parsed.urls.length > 1 ? "Create " + parsed.urls.length + " branded videos ↗" : "Create finished video ↗") :
       (brandBatchFiles.length ? "Brand " + brandBatchFiles.length +
         (brandBatchFiles.length === 1 ? " full video ↗" : " full videos ↗") : "Brand full videos ↗");
     updateBrandSettingsSummary();
@@ -2040,7 +2047,6 @@
       invalidateCleanupPreview("Cleanup mode changed. Render a new comparison frame.");
       updateBrandBatchButton();
     });
-    $("cleanupAuthorized").addEventListener("change",updateBrandBatchButton);
     $("brandCustomLogoBtn").addEventListener("click", () => $("brandCustomLogoFile").click());
     $("brandCustomLogoFile").addEventListener("change", event => {
       uploadFullVideoLogo(event.target.files?.[0]);
@@ -2079,7 +2085,6 @@
       updateBrandBatchButton();
       updateFullVideoPreview();
     });
-    $("brandRightsAcknowledged").addEventListener("change", updateBrandBatchButton);
     for (const ev of ["dragenter","dragover"]) {
       $("brandBatchDrop").addEventListener(ev, e => {
         e.preventDefault(); $("brandBatchDrop").classList.add("dragging");
@@ -2202,6 +2207,7 @@
       document.body.classList.add("show-editor");
       resetSource();
       setBrandSourceMode(sourceMode);
+      $("brandSettings").open = false;
       showPage(page, false);
       $("brandQuick").scrollIntoView({behavior:"smooth",block:"start"});
     };
@@ -2356,7 +2362,7 @@
       logoOpacity:"brandLogoOpacity",textMode:"brandSubtitleMode",subtitleStyle:"brandSubtitleStyle",
       cleanupMode:"cleanupMode",cropTop:"brandCropTop",cropBottom:"brandCropBottom",captionVocabulary:"captionVocabulary"};
     const checks = {logoAlreadyEmbedded:"brandLogoAlreadyEmbedded",followBanner:"brandFollowBanner",
-      autoCleanup:"autoCleanup",removeOldLogos:"removeOldLogos",reviewBeforeRender:"reviewBeforeRender"};
+      autoCleanup:"autoCleanup",removeOldLogos:"removeOldLogos"};
     for (const [key,id] of Object.entries(values)) if (settings[key] !== undefined) $(id).value = String(settings[key]);
     for (const [key,id] of Object.entries(checks)) if (settings[key] !== undefined) $(id).checked = Boolean(settings[key]);
     if (settings.preserveExistingSubtitles) $("brandSubtitleMode").value = "existing";
@@ -2474,8 +2480,8 @@
     $("autoSaveReconnect").hidden=!autoSaveState.directory || !autoSavePaused;
     if (message) $("autoSaveStatus").textContent=message;
     else $("autoSaveStatus").textContent=!supported ? "This browser uses Download and the saved-file confirmation. Chrome or Edge can save automatically to a chosen folder." :
-      autoSaveState.directory ? (autoSaveState.enabled?"Automatic saving to “":"Folder selected: “")+autoSaveState.directory.name+"”. Review flags pause saving until you approve the result." :
-      "Choose a folder before starting. Finished videos with review flags wait for your approval.";
+      autoSaveState.directory ? (autoSaveState.enabled?"Automatic saving to “":"Folder selected: “")+autoSaveState.directory.name+"”. Finished videos save when processing completes." :
+      "Optional: choose a folder once to save finished videos automatically. Otherwise, use Download when your video is ready.";
   }
 
   async function chooseAutoSaveFolder() {
@@ -2510,7 +2516,7 @@
     const job=saved || pending.find(item=>workflow().automaticCandidate(item) && autoSaveState.jobs[item.id].phase!=="paused");
     if (!job) {
       if (pending.some(item=>item.status==="completed" && workflow().needsQualityReview(item)))
-        autoSaveLabel("A finished video needs review. Open it in My exports, check the flagged moments, then approve automatic saving.");
+        autoSaveLabel("A video is not ready for automatic saving yet. Your finished downloads remain in My exports.");
       return;
     }
     const clip=(job.clips || []).find(clipAvailable);
@@ -2524,7 +2530,7 @@
       if (entry.phase==="saved" && entry.receipt) {
         await finishSavedDownload(task);
       } else {
-        showDownload(task,"Saving automatically","Saving the approved final video to your selected folder…",0);
+        showDownload(task,"Saving automatically","Saving your finished video to your selected folder…",0);
         const result=await workflow().saveAutomatic({directory:autoSaveState.directory,job,clip,name:task.name,request:api,
           saveToHandle:window.StudioDownloads.saveToHandle,signal:task.controller.signal,
           onReceipt(receipt,name){task.receipt=receipt;task.name=name;task.phase="writing";},
@@ -2677,7 +2683,7 @@
 
   function reviewedSettings() {
     const settings={...brandSettingsSnapshot(),cleanupRegions:reviewRegions,cleanupMode:$("jobCleanupMode").value,
-      cleanupAuthorized:$("jobCleanupPermission").checked,preserveExistingSubtitles:$("jobPreserveSubtitles").checked,
+      cleanupAuthorized:true,preserveExistingSubtitles:$("jobPreserveSubtitles").checked,
       removeOldLogos:$("jobRemoveLogos").checked,followBanner:$("jobFollowBanner").checked,reviewBeforeRender:false,
       cropTop:Number($("jobCropTop").value),cropBottom:Number($("jobCropBottom").value)};
     if(settings.textMode==="existing")settings.textMode="none";
@@ -2713,11 +2719,10 @@
     reviewCandidates=(job.source_scan?.review_candidates || []).filter(candidate=>candidate && typeof candidate==="object").map(candidate=>({...candidate}));selectedReviewCandidate=null;
     applyChannelSettings(workflow().jobSettings(job));
     for(const [id,key] of [["brandOnlyRights","rights"],["brandOnlyAudio","audio_rights"],["brandOnlyOriginality","originality"],["brandPerformancePermission","performance_permission"],["brandReleaseReference","release_reference"]])if(job[key]!==undefined)$(id).value=job[key];
-    $("cleanupAuthorized").checked=Boolean(job.cleanup_authorized);$("brandRightsAcknowledged").checked=Boolean(job.rights_acknowledged || job.cleanup_authorized);
     $("jobCleanupMode").value=job.cleanup_mode || "deep";$("jobPreserveSubtitles").checked=Boolean(job.preserve_existing_subtitles || job.keep_existing_text);
-    $("jobRemoveLogos").checked=job.remove_old_logos!==false;$("jobFollowBanner").checked=Boolean(job.follow_banner);$("jobCleanupPermission").checked=Boolean(job.cleanup_authorized);
+    $("jobRemoveLogos").checked=job.remove_old_logos!==false;$("jobFollowBanner").checked=Boolean(job.follow_banner);
     $("jobCropTop").value=String(job.crop_top || 0);$("jobCropBottom").value=String(job.crop_bottom || 0);
-    $("jobReviewTitle").textContent="Review “"+job.filename+"”";
+    $("jobReviewTitle").textContent="Edit “"+job.filename+"”";
     $("jobReviewNote").textContent=job.status==="awaiting_review" && job.note ? job.note : "The original stays private until your finished video is safely saved. Your current cleanup plan is selected below.";
     $("jobReviewEditor").classList.remove("hidden");$("jobReviewStatus").textContent="Loading the private original and captions…";
     $("jobFrameComparison").classList.add("hidden");renderJobMasks();renderCaptionCues();
@@ -2735,7 +2740,6 @@
 
   async function previewJobFrame() {
     const video=$("jobSourceVideo");if(!video.videoWidth || video.readyState<2)return toast("Wait for the original video picture to load.");
-    if(reviewRegions.length && !$("jobCleanupPermission").checked)return toast("Confirm permission to edit these graphics.");
     const button=$("jobFramePreview");button.disabled=true;video.pause();
     try{
       const scale=Math.min(1,1600/Math.max(video.videoWidth,video.videoHeight)),canvas=document.createElement("canvas");
@@ -2786,11 +2790,11 @@
     const container=$("qualityFindings");container.replaceChildren();
     for(const url of qualityFrameUrls)URL.revokeObjectURL(url);qualityFrameUrls=[];
     const needsReview=workflow().needsQualityReview(job || {});
-    $("approveResult").hidden=job?.status!=="completed" || !needsReview || !availableExports(job);
+    $("approveResult").hidden=job?.workflow_mode!=="review" || job?.status!=="completed" || !needsReview || !availableExports(job);
     $("editResult").disabled=!job?.source_available;
     $("qualityApprovalStatus").textContent=review.approved || review.approved_at || job?.review_approved ? "You approved this version for saving." :
       review.status==="passed" ? "Automated checks passed for the sampled moments. Your complete video remains available to review." :
-      "Review required before automatic saving. You can still preview or choose Download yourself.";
+      "Processing notes are optional. Your finished video is available to download.";
     for(const finding of findings.slice(0,24)){
       const article=document.createElement("div");article.className="quality-finding";
       const text=document.createElement("p");text.textContent=finding.message || finding.reason || "Inspect this moment.";article.appendChild(text);

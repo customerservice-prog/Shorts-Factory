@@ -90,8 +90,8 @@ class AutomaticLinkApiTests(unittest.TestCase):
         self.assertEqual(studio.read_job(jid)['source_duration'], 4)
 
     def test_existing_settings_validation_and_keep_text_behavior_apply_to_links(self):
-        for fields in ({"rights_acknowledged": "false"}, {"logo_size": "60"},
-                       {"subtitle_style": "invented"}, {"auto_cleanup": "true"},
+        for fields in ({"workflow_mode": "invented"}, {"logo_size": "60"},
+                       {"subtitle_style": "invented"},
                        {"cleanup_mode": "unrecognized"}):
             response = self.client.post("/api/brand-links", data={**self.data, **fields}, headers=self.headers)
             self.assertEqual(response.status_code, 400, response.text)
@@ -106,6 +106,16 @@ class AutomaticLinkApiTests(unittest.TestCase):
         self.assertNotIn("pipeline_workspace", job)
         self.assertEqual(job["clips"], [])
         self.assertEqual(self.client.get(f"/api/jobs/{job['id']}/files/clip_01.mp4", headers=self.headers).status_code, 409)
+
+    def test_automatic_link_submission_needs_no_checkboxes_or_inherited_review_setting(self):
+        job = self.submit(rights_acknowledged='false', auto_cleanup='true', review_before_render='true')
+        self.assertEqual(job['workflow_mode'], 'automatic')
+        self.assertFalse(job['review_before_render'])
+        self.assertFalse(job['rights_acknowledged'])
+        self.assertEqual(job['rights'], 'unknown')
+        self.assertEqual(job['audio_rights'], 'unknown')
+        self.assertTrue(job['cleanup_authorized'])
+        self.assertFalse(job['download_ready'])
 
     def test_deep_cleanup_merges_manual_areas_and_preserves_marked_channel_logo(self):
         Image.new("RGBA", (200, 100), "green").save(self.logo)

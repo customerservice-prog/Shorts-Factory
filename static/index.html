@@ -7,7 +7,7 @@
   <title>Shorts Factory — AI Clip Studio</title>
   <meta name="description" content="Turn long videos into captioned, branded, vertical Shorts with a private editing studio.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=20">
+  <link rel="stylesheet" href="/style.css?v=21">
 </head>
 <body>
   <div class="app-shell">
@@ -26,7 +26,7 @@
         <div class="sidebar-guide">
           <p class="guide-eyebrow">THE WORKFLOW</p>
           <div><span>1</span> Paste a link or upload</div>
-          <div><span>2</span> Apply your channel style</div>
+          <div><span>2</span> Wait while we finish it</div>
           <div><span>3</span> Save the finished video</div>
         </div>
         <div class="engine-chip"><span class="green-dot"></span><span>PRIVATE LOCAL ENGINE</span></div>
@@ -61,7 +61,7 @@
         </div>
 
         <div id="brandWorkspaceHome"><div id="brandWorkspace">
-          <section class="automatic-delivery" aria-label="Save finished videos"><div><strong>Save automatically to your computer</strong><p id="autoSaveStatus">Choose a folder before starting. Finished videos with review flags wait for your approval.</p></div><div class="workflow-actions"><button type="button" id="autoSaveFolder">Choose output folder</button><label><input type="checkbox" id="autoSaveEnabled"> Auto-save new jobs</label><button type="button" id="autoSaveReconnect" hidden>Reconnect folder</button></div><small>Keep this studio open while saving. Server video copies are removed after the complete file is saved. You control access to the output folder.</small></section>
+
         <section id="activePanel" class="panel progress-panel hidden" aria-live="polite">
           <div class="progress-top"><div><div class="eyebrow">YOUR VIDEO IS IN PRODUCTION</div><h2 id="progressHeadline">Preparing your new shorts</h2><p id="progressNote">Starting...</p></div><strong class="percent" id="progressPercent">0%</strong></div>
           <div class="progress-track"><span id="progressFill"></span></div>
@@ -71,9 +71,9 @@
         <section id="results" class="results review-studio hidden">
           <div class="results-heading">
             <div>
-              <div class="eyebrow"><span class="ready-dot"></span> YOUR EDITING STUDIO · EXPORTS READY</div>
+              <div class="eyebrow" id="resultsEyebrow">YOUR FINISHED VIDEO</div>
               <h2><span id="resultsTitle">Meet your new shorts</span> <span class="results-count" id="resultsCount">5 clips</span></h2>
-              <p>See the actual video frames, review each edit, and download only what you like.</p>
+              <p id="resultsDescription">Your video is finished. Download the MP4 to your computer.</p>
             </div>
             <div class="result-actions">
               <button type="button" class="new-video-action" id="newProjectBtn">＋ Brand full videos</button>
@@ -84,9 +84,7 @@
             <div class="project-source"><span class="project-source-icon">▣</span><div><small>YOUR ORIGINAL VIDEO</small><strong id="resultsSource">Source video</strong></div></div>
             <div class="project-meta"><span id="resultsTotal">5 ready-to-post clips</span><span class="project-separator">•</span><span id="resultDimensions">Original picture size</span><span class="project-separator">•</span><span>MP4 exports</span></div>
           </div>
-          <section id="cleanupOutcome" class="cleanup-outcome hidden" aria-labelledby="cleanupOutcomeTitle">
-            <strong id="cleanupOutcomeTitle">Cleanup results</strong><p id="cleanupOutcomeSummary"></p><small id="cleanupOutcomeNote"></small><div id="qualityFindings" class="quality-findings"></div><div class="workflow-actions"><button type="button" id="editResult">Adjust cleanup / captions</button><button type="button" id="approveResult" hidden>I reviewed this video · allow auto-save</button></div><p id="qualityApprovalStatus" role="status"></p>
-          </section>
+
           <div class="review-stage">
             <div class="stage-main">
               <div class="stage-media" id="stageMedia">
@@ -139,6 +137,9 @@
           </div>
           <div class="gallery-heading"><div><h3 id="galleryTitle">All clips</h3><p>Choose a thumbnail to watch the actual edit.</p></div><span class="gallery-hint" id="galleryFormat">MP4 video</span></div>
           <div class="clips-grid" id="clipsGrid"></div>
+          <details id="cleanupOutcome" class="cleanup-outcome hidden"><summary>Optional edits and processing details</summary>
+            <strong id="cleanupOutcomeTitle">Cleanup results</strong><p id="cleanupOutcomeSummary"></p><small id="cleanupOutcomeNote"></small><div id="qualityFindings" class="quality-findings"></div><div class="workflow-actions"><button type="button" id="editResult">Edit cleanup or captions</button><button type="button" id="approveResult" hidden>I reviewed this video · allow auto-save</button></div><p id="qualityApprovalStatus" role="status"></p>
+          </details>
           <details id="reviewPanel" class="publishing-review" aria-label="Publishing rights and quality review">
             <summary class="review-title">
               <span class="review-title-text"><strong>Publishing review</strong><small>Technical checks passed where verified. Confirm rights and originality before posting.</small></span>
@@ -154,7 +155,7 @@
         </section>
 
         <section class="job-review-editor panel hidden" id="jobReviewEditor" aria-labelledby="jobReviewTitle">
-          <div class="section-top"><div><span class="eyebrow">CHECK YOUR VIDEO</span><h2 id="jobReviewTitle">Review cleanup and captions</h2><p id="jobReviewNote">The original stays private until your finished video is safely saved.</p></div><button type="button" id="closeJobEditor">Close review</button></div>
+          <div class="section-top"><div><span class="eyebrow">OPTIONAL EDITOR</span><h2 id="jobReviewTitle">Edit cleanup and captions</h2><p id="jobReviewNote">The original stays private until your finished video is safely saved.</p></div><button type="button" id="closeJobEditor">Back to finished video</button></div>
           <div class="review-settings">
             <label>Cleanup mode <select id="jobCleanupMode"><option value="deep">Deep</option><option value="standard">Standard</option></select></label>
             <label><input id="jobPreserveSubtitles" type="checkbox"> Preserve existing subtitles</label>
@@ -162,7 +163,6 @@
             <label><input id="jobFollowBanner" type="checkbox"> Add follow banner</label>
             <label>Crop top % <input id="jobCropTop" type="number" min="0" max="25" step="1" value="0"></label>
             <label>Crop bottom % <input id="jobCropBottom" type="number" min="0" max="25" step="1" value="0"></label>
-            <label><input id="jobCleanupPermission" type="checkbox"> I have permission to edit these graphics</label>
             <p class="workflow-help">Crop removes an edge strip from the whole video. Use 0–25% per edge, at most 40% combined.</p>
           </div>
           <div class="job-review-grid"><div>
@@ -191,11 +191,11 @@
           <div class="brand-quick-grid">
             <div>
               <div id="brandLinkSource" class="brand-link-source hidden">
-                <label for="brandLinks">YouTube or Facebook links</label>
-                <textarea id="brandLinks" rows="4" placeholder="Paste a YouTube or Facebook video link" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="brandLinkHint brandLinkStatus"></textarea>
-                <p id="brandLinkHint">One link per line · Up to 20 videos · One-hour recordings supported</p>
+                <label for="brandLinks">Paste your video link</label>
+                <textarea id="brandLinks" rows="2" placeholder="Paste a YouTube or Facebook video link" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="brandLinkHint brandLinkStatus"></textarea>
+                <p id="brandLinkHint">YouTube or Facebook · Videos up to 1 hour · Add multiple links on separate lines</p>
                 <p id="brandLinkStatus" class="brand-link-status" role="status">Paste a link to get started.</p>
-                <ol class="brand-pipeline-steps" aria-label="Automatic video workflow"><li><span>1</span><div><strong>Convert your link</strong><small>Keep the full video and original audio, including one-hour recordings.</small></div></li><li><span>2</span><div><strong>Clean, then apply your style</strong><small>Apply your cleanup, logo, captions, and follow banner settings.</small></div></li><li><span>3</span><div><strong>Save the final branded MP4</strong><small>Your finished video appears in My exports.</small></div></li></ol>
+                <p id="brandAutomaticSummary" class="automatic-style-note">Automatic cleanup · Your channel logo · Captions · Follow banner</p>
               </div>
               <div class="brand-file-drop" id="brandBatchDrop" role="button" tabindex="0" aria-label="Choose one or more entire videos">
                 <input id="brandBatchFiles" type="file" accept=".mp4,.mov,.webm,.mkv,.m4v,video/*" multiple hidden>
@@ -205,13 +205,16 @@
                 <p id="brandVideoLimit"></p>
                 <button type="button" id="brandBatchBrowse" class="brand-quick-pick">＋ Select video files</button>
               </div>
-              <fieldset id="brandExistingTextFiles" class="brand-existing-text hidden">
-                <legend>Already has subtitles or text</legend>
-                <p>Check videos whose existing subtitles should stay. Logo cleanup and your follow banner keep their own settings.</p>
-                <div id="brandExistingTextOptions"></div>
-              </fieldset>
+
             </div>
-            <details id="brandSettings" class="brand-settings" open><summary><strong>Your channel style</strong><small id="brandSettingsSummary">Bajo Mundo TV · Deep cleanup · Automatic captions · Follow banner</small><span>Customize settings</span></summary><div class="brand-quick-controls">
+
+          </div>
+          <div class="brand-quick-footer">
+            <button id="brandBatchSubmit" type="button" disabled>Brand full videos <span>↗</span></button><button id="brandBatchStop" type="button" hidden>Stop queued uploads</button>
+            <div id="brandBatchStatus" role="status">Cleanup and branding run automatically. Your finished MP4 will appear here.</div>
+            <small class="source-use-note">Use videos you own or have permission to edit. Branding does not change the source rights.</small>
+          </div>
+            <details id="brandSettings" class="brand-settings"><summary><strong>Optional settings</strong><small id="brandSettingsSummary">Bajo Mundo TV · Deep cleanup · Automatic captions · Follow banner</small><span>Customize</span></summary><div class="brand-quick-controls">
               <section class="channel-presets"><label for="channelPreset">Saved channel style</label><select id="channelPreset"><option value="">Current settings</option></select><div class="preset-save-row"><input id="channelPresetName" maxlength="70" placeholder="Name this style" aria-label="Saved style name"><button type="button" id="saveChannelPreset">Save style</button><button type="button" id="removeChannelPreset" disabled>Remove saved style</button></div><label><input type="checkbox" id="channelPresetDefault" checked> Use as my default style</label><p id="channelPresetStatus" role="status">Save your logo, cleanup, captions and banner preferences together.</p></section>
               <label for="brandOnlyProfile">Apply this channel logo</label>
               <select id="brandOnlyProfile"><option value="bajo-mundo" selected>Bajo Mundo TV · Original logo</option><option value="bajo-mundo-studio">Bajo Mundo TV · Alternative watermark</option></select>
@@ -280,18 +283,23 @@
                   <button type="button" id="cleanupClear">Clear all boxes</button>
                 </div>
                 <p id="cleanupInfo" role="status">Deep cleanup samples across the full video during export. For uploaded videos, you can also preview suggestions and mark areas manually.</p>
-                <p class="cleanup-limit">Cleanup reconstructs selected areas and can leave blur or graphics that were not detected. Uncertain areas are flagged for review. Manual boxes and times apply only to the video selected above.</p>
+                <p class="cleanup-limit">Cleanup reconstructs selected areas and can leave blur or graphics that were not detected. Uncertain areas are left unchanged to protect the picture. Manual boxes and times apply only to the video selected above.</p>
               </section>
               <div class="brand-show-style">
                 <strong>Show-style video presentation</strong>
-                <small>Original footage stays full-length. Added subtitles are automatically timed and must be proofread.</small>
+                <small>Original footage stays full-length. Added subtitles are automatically generated and timed.</small>
+              <fieldset id="brandExistingTextFiles" class="brand-existing-text hidden">
+                <legend>Already has subtitles or text</legend>
+                <p>Check videos whose existing subtitles should stay. Logo cleanup and your follow banner keep their own settings.</p>
+                <div id="brandExistingTextOptions"></div>
+              </fieldset>
                 <label for="brandSubtitleMode">On-screen text</label>
                 <select id="brandSubtitleMode">
-                  <option value="auto" selected>Automatic speech captions · review accuracy</option>
+                  <option value="auto" selected>Automatic speech captions</option>
                   <option value="none">No added subtitles</option>
                   <option value="existing">Preserve existing subtitles · still clean old logos</option>
                 </select>
-                <label for="captionVocabulary">Names and words to recognize</label><textarea id="captionVocabulary" rows="2" maxlength="1500" placeholder="Artist names, places and expressions used in your videos"></textarea><label class="workflow-checkbox"><input id="reviewBeforeRender" type="checkbox"> Pause before rendering so I can correct cleanup and captions</label><label for="brandSubtitleStyle">Subtitle appearance</label>
+                <label for="captionVocabulary">Names and words to recognize</label><textarea id="captionVocabulary" rows="2" maxlength="1500" placeholder="Artist names, places and expressions used in your videos"></textarea><label for="brandSubtitleStyle">Subtitle appearance</label>
                 <select id="brandSubtitleStyle">
                   <option value="show" selected>Show style · bold gold captions</option>
                   <option value="clean">Clean style · white captions</option>
@@ -318,14 +326,8 @@
                 <p>Top/bottom crops change the visible picture, not the duration. Even if you filmed the artist yourself, audio/composition and performance rights need separate verification. The studio cannot guarantee Facebook approval or prevent claims.</p>
               </details>
             </div></details>
-          </div>
-          <label class="cleanup-authorized brand-source-permission"><input type="checkbox" id="cleanupAuthorized"> I own or have permission to convert these videos and modify their old graphics and attribution.</label>
-          <label class="brand-rights-ack"><input id="brandRightsAcknowledged" type="checkbox"> I understand that changing branding does not grant copyright permission or Facebook monetization approval.</label>
-          <div class="brand-quick-footer">
-            <button id="brandBatchSubmit" type="button" disabled>Brand full videos <span>↗</span></button><button id="brandBatchStop" type="button" hidden>Stop queued uploads</button>
-            <div id="brandBatchStatus" role="status">Uploads are temporary. Get your finished MP4s under My exports.</div>
-          </div>
         </section>
+          <details class="automatic-delivery" id="automaticDelivery"><summary>Optional: save directly to a folder</summary><div><p id="autoSaveStatus">Choose a folder once to save finished videos automatically, or use Download when your video is ready.</p></div><div class="workflow-actions"><button type="button" id="autoSaveFolder">Choose output folder</button><label><input type="checkbox" id="autoSaveEnabled"> Auto-save new jobs</label><button type="button" id="autoSaveReconnect" hidden>Reconnect folder</button></div><small>Keep this studio open while saving. Server video copies are removed after the complete file is saved. You control access to the output folder.</small></details>
         </div></div>
 
         <div class="editor-heading"><div><span class="eyebrow">OPTIONAL · HIGHLIGHT CUTS</span><h2 id="editorHeadline">Create highlight clips instead</h2></div><span>Upload → customize → generate</span></div>
@@ -412,7 +414,7 @@
 
       <div class="page-content hidden" id="pageLibrary"><div class="eyebrow">EXPORT LIBRARY</div><h1 class="library-heading">Your clips. <span>All together.</span></h1><p class="library-intro">Review jobs, play finished clips, and download your exports.</p><div id="libraryList" class="history-list library-list"></div></div>
       <div class="page-content converter-page hidden" id="pageConvert">
-        <div class="converter-heading"><div><div class="eyebrow">CLIPCONVERT · YOUR VIDEO TOOLS</div><h1 id="converterTitle">Paste a link.<br><span>Get your branded video.</span></h1><p id="converterDescription">Convert a YouTube or Facebook video, apply your channel style automatically, and save the final full-length MP4.</p></div><a class="converter-back" id="converterBack" href="/">Upload from your device ↗</a></div>
+        <div class="converter-heading"><div><div class="eyebrow">CLIPCONVERT · YOUR VIDEO TOOLS</div><h1 id="converterTitle">Paste a link.<br><span>Get your branded video.</span></h1><p id="converterDescription">Paste your link. We handle cleanup, your logo and captions. Download the finished video.</p></div><a class="converter-back" id="converterBack" href="/">Upload from your device ↗</a></div>
         <div class="converter-mode-choice" role="group" aria-label="Choose conversion workflow">
           <button id="converterBrandMode" type="button" class="active" aria-pressed="true"><strong>Convert + brand</strong><span>Cleanup, your logo, captions and follow banner</span></button>
           <button id="converterOnlyMode" type="button" aria-pressed="false"><strong>Convert only · MP3 or MP4</strong><span>Full recordings up to 3 hours · save audio or video</span></button>
@@ -436,7 +438,7 @@
   </section>
   <div class="toast hidden" id="toast" role="status"></div>
   <script src="/safe-download.js?v=1" defer></script>
-  <script src="/workflow.js?v=1" defer></script>
-  <script src="/app.js?v=20" defer></script>
+  <script src="/workflow.js?v=2" defer></script>
+  <script src="/app.js?v=21" defer></script>
 </body>
 </html>

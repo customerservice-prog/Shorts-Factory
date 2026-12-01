@@ -38,20 +38,29 @@ function fixture({approved = true, permission = "granted", abortAtWrite = false,
     assert.ok(failed.events.includes("abort"));assert.ok(!failed.events.includes("confirm"),"Failed automatic saving must keep server videos");
     assert.ok(!failed.events.includes("persist-saved-receipt"));
   }
-  const review=fixture({approved:false});await assert.rejects(()=>workflow.saveAutomatic(review.options),/Review/);assert.deepEqual(review.events,[]);
+  const automatic=fixture({approved:false});const automaticResult=await workflow.saveAutomatic(automatic.options);
+  assert.equal(automaticResult.confirmed,true,"Advisory findings do not pause a completed automatic export");
+  const review=fixture({approved:false});review.job.workflow_mode="review";
+  await assert.rejects(()=>workflow.saveAutomatic(review.options),/not ready/);assert.deepEqual(review.events,[]);
+  const unavailable=fixture();unavailable.job.download_ready=false;
+  await assert.rejects(()=>workflow.saveAutomatic(unavailable.options),/not ready/);assert.deepEqual(unavailable.events,[]);
   const denied=fixture({permission:"prompt"});await assert.rejects(()=>workflow.saveAutomatic(denied.options),/Reconnect/);
   assert.deepEqual(denied.events,["permission"],"Background saving must not prompt for folder access or start a transfer");
   const offline=fixture({confirmationFails:true});const saved=await workflow.saveAutomatic(offline.options);
   assert.equal(saved.saved,true);assert.equal(saved.confirmed,false);assert.ok(offline.events.includes("persist-saved-receipt"));assert.ok(!offline.events.includes("abort"));
   assert.equal(workflow.automaticCandidate({...f.job,quality_review:{status:"needs_review",approved:true}}),true);
-  assert.equal(workflow.automaticCandidate({...f.job,quality_review:undefined}),false,"Missing quality metadata must never imply a passed check");
+  assert.equal(workflow.automaticCandidate({...f.job,quality_review:undefined}),true,"Legacy completed exports are downloadable without mandatory review");
+  for(const status of ["queued","downloading","analyzing","rendering","failed","cancelled","interrupted"])
+    assert.equal(workflow.automaticCandidate({...f.job,status}),false,"Unfinished or failed videos are never automatically saved");
+  assert.equal(workflow.automaticCandidate({...f.job,clips:[{file:"gone.mp4",available:false}]}),false);
+  assert.equal(workflow.automaticCandidate({...f.job,clips:[{file:"gone.mp4",downloaded:true}]}),false);
   assert.equal(workflow.automaticCandidate({...f.job,status:"awaiting_review"}),false);
   const timedA={x:0,y:0,w:80,h:30,start:0,end:2},timedB={x:0,y:40,w:80,h:30,start:2,end:4};
   assert.equal(workflow.validManualRegions([timedA,timedB]),true,"Non-overlapping time windows may reuse the cleanup budget");
   assert.equal(workflow.validManualRegions([timedA,{...timedB,start:1}]),false,"Concurrent large areas must be rejected");
   assert.equal(workflow.validManualRegions(Array.from({length:13},()=>({x:0,y:0,w:2,h:2}))),false);
   assert.equal(workflow.validManualRegions([{x:0,y:0,w:2,h:2,end:4}]),false,"Timed areas need both endpoints");
-  const settings=workflow.presetSettings({brandId:"brand",autoCleanup:true,removeOldLogos:true,preserveExistingSubtitles:true,captionVocabulary:"Rochy RD",rightsAcknowledged:true,cleanupAuthorized:true,password:"secret",cleanupRegions:[{x:2}],source_url:"private"});
+  const settings=workflow.presetSettings({brandId:"brand",autoCleanup:true,removeOldLogos:true,preserveExistingSubtitles:true,captionVocabulary:"Rochy RD",reviewBeforeRender:true,rightsAcknowledged:true,cleanupAuthorized:true,password:"secret",cleanupRegions:[{x:2}],source_url:"private"});
   assert.deepEqual(settings,{brandId:"brand",autoCleanup:true,preserveExistingSubtitles:true,removeOldLogos:true,captionVocabulary:"Rochy RD"});
   const cues=[{start:0,end:2,text:" Hola "},{start:2,end:5,text:"Mundo"}];
   assert.deepEqual(workflow.validateCues(cues,5),[{start:0,end:2,text:"Hola"},{start:2,end:5,text:"Mundo"}]);
@@ -60,5 +69,5 @@ function fixture({approved = true, permission = "granted", abortAtWrite = false,
   assert.match(workflow.subtitleText(cues,"vtt",5),/^WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola/);
   const recovered=workflow.jobSettings({brand_id:"custom",keep_existing_text:true,follow_banner:true,remove_old_logos:true,caption_vocabulary:"Artist"});
   assert.equal(recovered.preserveExistingSubtitles,true);assert.equal(recovered.followBanner,true);assert.equal(recovered.removeOldLogos,true);
-  console.log("Workflow checks passed: automatic-save quality gate, permission revalidation, no overwrite, aborted/disk-failed saves retain server media, saved receipt ordering, safe presets and edited caption validation.");
+  console.log("Workflow checks passed: automatic finished-video delivery without advisory approval, technical/state gates, permission revalidation, no overwrite, aborted/disk-failed saves retain server media, saved receipt ordering, safe presets and edited caption validation.");
 })().catch(error=>{console.error(error);process.exitCode=1;});
