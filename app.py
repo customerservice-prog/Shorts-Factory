@@ -22,7 +22,6 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadF
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
 from pipeline import make_shorts, generate_thumbnail, probe_video, render_clip
@@ -34,6 +33,7 @@ from overlay_cleanup import normalize_masks, suggest_text_masks
 from cleanup_preview import preview_frame
 from pipeline import transcribe
 import video_uploads
+import link_pipeline
 from export_downloads import ExportDownloads
 from clipconvert_integration import NamespacedConverter
 
@@ -53,7 +53,7 @@ LOCK = threading.RLock()
 THUMB_LOCK = threading.Lock()
 ALLOWED_VIDEOS = video_uploads.VIDEO_EXTENSIONS
 ALLOWED_LOGOS = {".png", ".webp", ".jpg", ".jpeg"}
-ACTIVE_JOB_STATUSES = ("queued", "analyzing", "rendering")
+ACTIVE_JOB_STATUSES = ("queued", "downloading", "analyzing", "rendering")
 LOGGER = logging.getLogger("uvicorn.error")
 
 
@@ -163,7 +163,8 @@ def update_job(job_id: str, **fields):
 
 
 def public_job(job: dict) -> dict:
-    public = {key: value for key, value in job.items() if key not in ("source", "logo", "download_receipts")}
+    public = {key: value for key, value in job.items()
+              if key not in ("source", "logo", "download_receipts", "pipeline_workspace")}
     output = job_dir(job["id"]) / "outputs"
     public["clips"] = [{**clip, "available": not clip.get("downloaded", False)
                         and (output / clip.get("file", "")).is_file()}
@@ -266,10 +267,22 @@ def cleanup_stored_sources():
             if remove_source(source):
                 removed += 1
                 updates["source"] = None
+        if job.get("source_type") == "link" and job.get("pipeline_workspace"):
+            clean_link_workspace(job)
+            updates.update(source=None, pipeline_workspace=None)
+            if job.get("status") != "completed":
+                shutil.rmtree(folder / "outputs", ignore_errors=True)
         # Processing runs in this process. Jobs left active by a previous
         # container can no longer make progress.
         if job.get("status") in ACTIVE_JOB_STATUSES:
-            updates.update(status="interrupted", note="Processing interrupted by a restart. Upload again.")
+            if job.get("source_type") == "link":
+                clean_link_workspace(job)
+                shutil.rmtree(folder / "outputs", ignore_errors=True)
+                updates.update(status="interrupted", stage="failed", source=None,
+                               pipeline_workspace=None, retryable=True,
+                               note="Processing interrupted by a restart. Submit the link again.")
+            else:
+                updates.update(status="interrupted", note="Processing interrupted by a restart. Upload again.")
         reframe = job.get("reframe", {})
         if reframe.get("status") in ACTIVE_JOB_STATUSES:
             updates["reframe"] = {**reframe, "status": "failed",
@@ -301,12 +314,99 @@ def process(job_id: str):
         update_job(job_id, source=None, status="failed", note=str(exc)[:500], progress=0)
 
 
+def require_link_running(job_id: str):
+    job = read_job(job_id)
+    if job.get("cancel_requested") or job.get("status") == "cancelled":
+        raise link_pipeline.PipelineCancelled()
+
+
+def clean_link_workspace(job: dict):
+    """Only remove this pipeline's own temporary extraction directory."""
+    value = job.get("pipeline_workspace")
+    if not value:
+        return
+    path = Path(value)
+    current_root = path.parent.resolve() == UPLOAD_DIR.resolve()
+    previous_root = (path.parent.name.startswith("shorts-factory-inputs-")
+                     and path.parent.parent.resolve() == Path(tempfile.gettempdir()).resolve())
+    if path.name.startswith("link-" + job["id"] + "-") and (current_root or previous_root):
+        if path.is_symlink():
+            path.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def process_brand_link(job_id: str):
+    """One queue task converts privately, then runs the existing full-video render."""
+    job = read_job(job_id)
+    workspace = None
+    try:
+        require_link_running(job_id)
+        core = converter.load()
+        workspace = Path(tempfile.mkdtemp(prefix="link-" + job_id + "-", dir=UPLOAD_DIR))
+        with LOCK:
+            require_link_running(job_id)
+            update_job(job_id, pipeline_workspace=str(workspace), status="downloading", stage="converting",
+                       progress=2, note="Checking your video link…", error_code=None, retryable=True)
+
+        def progress(fraction, note):
+            require_link_running(job_id)
+            latest = read_job(job_id)
+            update_job(job_id, progress=max(latest.get("progress", 0), min(39, 2 + int(fraction * 37))), note=note)
+
+        source = link_pipeline.download_source(core, job["source_url"], workspace, progress,
+                                                lambda: require_link_running(job_id), MAX_FULL_UPLOAD)
+        require_link_running(job_id)
+        path = Path(source["path"])
+        if path.is_symlink() or path.resolve().parent != workspace.resolve() or not path.is_file():
+            raise ValueError("The converted source is unavailable for processing.")
+        with LOCK:
+            require_link_running(job_id)
+            update_job(job_id, source=str(path), filename=source["title"][:140] + ".mp4",
+                       source_title=source["title"], source_duration=source["duration"],
+                       stage="processing", status="analyzing", progress=40,
+                       note="Video converted. Applying your channel settings…")
+        # Run in this same executor task; waiting on another task would deadlock
+        # the default single-worker studio queue.
+        process_brand_only(job_id)
+    except link_pipeline.PipelineCancelled:
+        shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
+        update_job(job_id, source=None, status="cancelled", stage="cancelled", progress=0,
+                   note="Processing cancelled. Temporary video files were removed.", retryable=True)
+    except Exception as exc:
+        latest = read_job(job_id)
+        shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
+        if latest.get("cancel_requested"):
+            update_job(job_id, source=None, status="cancelled", stage="cancelled", progress=0,
+                       note="Processing cancelled. Temporary video files were removed.", retryable=True)
+        else:
+            details = converter.load().conversion_error(job["source_url"], exc)
+            update_job(job_id, source=None, status="failed", stage="failed", progress=0,
+                       note=details["error"], error_code=details["error_code"], retryable=details["retryable"])
+    finally:
+        if workspace is not None:
+            clean_link_workspace({"id": job_id, "pipeline_workspace": str(workspace)})
+        for name in ("show_captions.ass", "follow_banner.png"):
+            (job_dir(job_id) / name).unlink(missing_ok=True)
+        update_job(job_id, source=None, pipeline_workspace=None)
+
+
 def process_brand_only(job_id: str):
-    """Video-only render: bypass transcription and highlight selection."""
+    """Preserve all source footage while applying the selected full-video settings."""
     job = read_job(job_id)
     source = Path(job["source"])
+    linked = job.get("source_type") == "link"
+
+    def report(**fields):
+        if linked:
+            require_link_running(job_id)
+            if "progress" in fields:
+                fields["progress"] = 40 + int(fields["progress"] * .6)
+            fields["stage"] = "completed" if fields.get("status") == "completed" else "processing"
+        update_job(job_id, **fields)
+
     try:
-        update_job(job_id, status="rendering", progress=8,
+        report(status="rendering", progress=8,
                    note="Branding full video; keeping all original seconds and audio...")
         folder = job_dir(job_id)
         outputs = folder / "outputs"
@@ -317,7 +417,7 @@ def process_brand_only(job_id: str):
         approved_masks = list(job.get("cleanup_regions", []))
         processing_warnings = []
         if job.get("auto_cleanup"):
-            update_job(job_id, status="analyzing", progress=9,
+            report(status="analyzing", progress=9,
                        note="Scanning original frames for old logos, text and branded graphics...")
             try:
                 auto_scan = suggest_text_masks(job["source"], before["duration"])
@@ -338,12 +438,12 @@ def process_brand_only(job_id: str):
                 if not approved_masks and auto_scan.get("suspected_prior_branding"):
                     processing_warnings.append(
                         "Old branding may still be visible. No confidently removable text area was found.")
-                update_job(job_id, source_scan=auto_scan,
+                report(source_scan=auto_scan,
                            cleanup_regions_applied=approved_masks)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 processing_warnings.append(
                     "Automatic overlay analysis failed. Unwanted logos may remain; inspect before publishing.")
-                update_job(job_id, source_scan={"error":"scan_unavailable"},
+                report(source_scan={"error":"scan_unavailable"},
                            cleanup_regions_applied=approved_masks)
         captions_path = None
         follow_banner = None
@@ -353,7 +453,7 @@ def process_brand_only(job_id: str):
             if not before["has_audio"]:
                 processing_warnings.append("Source has no audio; automatic subtitles were skipped.")
             else:
-                update_job(job_id, status="analyzing", progress=13,
+                report(status="analyzing", progress=13,
                            note="Detecting speech for synchronized captions (not changing footage)...")
                 try:
                     words, language = transcribe(source)
@@ -382,16 +482,18 @@ def process_brand_only(job_id: str):
                     )
         if job.get("follow_banner"):
             follow_banner = create_follow_banner(folder / "follow_banner.png")
-        update_job(job_id, status="rendering", progress=46,
+        report(status="rendering", progress=46,
                    note="Applying original channel logo and optional show-style graphics...")
         encode_progress = 46
 
         def report_render(fraction):
             nonlocal encode_progress
+            if linked:
+                require_link_running(job_id)
             percent = 46 + int(fraction * 46)
             if percent > encode_progress:
                 encode_progress = percent
-                update_job(job_id, progress=percent, note="Rendering the full-length MP4…")
+                report(progress=percent, note="Rendering the full-length MP4…")
 
         # Budget against the export volume. The source is on temporary disk.
         output_budget = shutil.disk_usage(BASE).free - 128 * MIB
@@ -414,7 +516,7 @@ def process_brand_only(job_id: str):
             "not_certified"
         )
         technical["auto_cleanup_requested"] = bool(job.get("auto_cleanup"))
-        update_job(job_id, progress=93, note="Verifying full video duration and audio...")
+        report(progress=93, note="Verifying full video duration and audio...")
         clip = {
             "file": "clip_01.mp4",
             "title": Path(job["filename"]).stem[:120],
@@ -455,8 +557,11 @@ def process_brand_only(job_id: str):
                 "level": "review", "title": "Proofread auto captions before posting",
                 "detail": "Speech recognition can mishear Dominican slang, names and music. Watch the whole video and correct mistakes before distribution."
             })
-        remove_source(source)
-        update_job(job_id, source=None, status="completed", progress=100,
+        with LOCK:
+            if linked:
+                require_link_running(job_id)
+            remove_source(source)
+            report(source=None, status="completed", progress=100,
                    note="Full-length branded video ready.",
                    clips=[clip], review=review, zip_file=None,
                    cleanup_status=technical["source_cleanliness"],
@@ -465,17 +570,30 @@ def process_brand_only(job_id: str):
                    warnings=processing_warnings + [
                        "Filming, adding subtitles, or applying a logo does not establish music rights or Facebook monetization eligibility."
                    ])
+    except link_pipeline.PipelineCancelled:
+        remove_source(source)
+        shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
+        update_job(job_id, source=None, status="cancelled", stage="cancelled", progress=0,
+                   note="Processing cancelled. Temporary video files were removed.", retryable=True)
     except Exception as exc:
         remove_source(source)
         shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
-        update_job(job_id, source=None, status="failed", progress=0,
-                   note="Unable to brand the video: " + str(exc)[:350])
+        if linked and read_job(job_id).get("cancel_requested"):
+            update_job(job_id, source=None, status="cancelled", stage="cancelled", progress=0,
+                       note="Processing cancelled. Temporary video files were removed.", retryable=True)
+        else:
+            update_job(job_id, source=None, status="failed", progress=0,
+                       **({"stage": "failed", "error_code": "processing_failed", "retryable": True} if linked else {}),
+                       note="Unable to brand the video: " + str(exc)[:350])
 
 
+@app.post("/api/brand-links", status_code=202)
 @app.post("/api/brand-only", status_code=202)
 async def submit_brand_only(
+    request: Request,
     video: UploadFile | None = File(None),
     upload_id: str | None = Form(None),
+    urls: str | None = Form(None, max_length=43000),
     brand_id: str = Form("bajo-mundo"),
     logo_position: str = Form("top_right"),
     logo_size: int = Form(30),
@@ -533,54 +651,113 @@ async def submit_brand_only(
         raise HTTPException(400, "Selected logo profile is unavailable.") from exc
     if logo_path is None:
         raise HTTPException(400, "Select a channel profile that has a logo.")
-    job_id = uuid.uuid4().hex[:20]
-    folder = job_dir(job_id)
-    folder.mkdir(mode=0o700, parents=True)
+    link_urls = []
+    if urls is not None or request.url.path == "/api/brand-links":
+        if video is not None or upload_id is not None:
+            raise HTTPException(400, "Choose video links or a file upload for this submission.")
+        try:
+            link_urls = link_pipeline.parse_urls(converter.load(), urls)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    if shutil.disk_usage(BASE).free < 180 * MIB:
+        raise HTTPException(507, "Download and remove finished exports to free space for a new MP4.")
+    channel = next((x["name"] for x in list_brands() if x["id"] == brand_id), "Selected channel")
+
+    def create_record(filename, source=None, source_url=None):
+        job_id = uuid.uuid4().hex[:20]
+        folder = job_dir(job_id)
+        folder.mkdir(mode=0o700, parents=True)
+        logo_snapshot = folder / "brand.png" if not logo_already_embedded else None
+        try:
+            if logo_snapshot:
+                shutil.copyfile(logo_path, logo_snapshot)
+            now = int(time.time())
+            record = {
+                "id": job_id, "filename": filename[:140],
+                "created_at": now, "updated_at": now, "status": "queued",
+                "progress": 1, "note": "Queued for fast full-length branding",
+                "mode": "brand_only", "clip_count": 1, "clip_length": 0,
+                "layout": "original", "captions": "none", "brand_name": "",
+                "rights": rights, "audio_rights": audio_rights,
+                "originality": originality, "target_platform": "facebook_reels",
+                "rights_evidence": "", "brand_id": brand_id, "channel_name": channel,
+                "logo_position": logo_position,
+                "logo_size": logo_size, "logo_opacity": logo_opacity,
+                "logo_already_embedded": logo_already_embedded,
+                "subtitle_mode": subtitle_mode, "subtitle_style": subtitle_style,
+                "follow_banner": follow_banner,
+                "keep_existing_text": keep_existing_text,
+                "performance_permission": performance_permission,
+                "release_reference": release_reference.strip(),
+                "cleanup_regions": masks,
+                "cleanup_authorized": bool(cleanup_authorized),
+                "auto_cleanup": bool(auto_cleanup),
+                "crop_top": crop_top, "crop_bottom": crop_bottom,
+                "source": str(source) if source is not None else None,
+                "logo": str(logo_snapshot) if logo_snapshot else None,
+                "review": None, "clips": [], "warnings": [],
+                "zip_file": None, "transcript": ""
+            }
+            if source_url:
+                core = converter.load()
+                record.update(source_type="link", source_url=source_url,
+                              source_provider="facebook" if core.is_facebook_source(source_url) else "youtube",
+                              stage="queued", cancel_requested=False, retryable=True,
+                              note="Queued to convert your link and apply your channel settings")
+            save_job(record)
+            return record
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    if link_urls:
+        records = []
+        try:
+            for url in link_urls:
+                filename = "Facebook video.mp4" if converter.load().is_facebook_source(url) else "YouTube video.mp4"
+                records.append(create_record(filename, source_url=url))
+        except Exception:
+            for record in records:
+                shutil.rmtree(job_dir(record["id"]), ignore_errors=True)
+            raise
+        cleanup_old_jobs()
+        for record in records:
+            EXECUTOR.submit(process_brand_link, record["id"])
+        return {"jobs": [public_job(record) for record in records]}
+
     source = None
+    record = None
     try:
         filename, source = await full_video_source(video, upload_id)
-        if shutil.disk_usage(BASE).free < 180 * MIB:
-            raise HTTPException(507, "Download and remove finished exports to free space for a new MP4.")
-        logo_snapshot = folder / "brand.png" if not logo_already_embedded else None
-        if logo_snapshot:
-            shutil.copyfile(logo_path, logo_snapshot)
-        now = int(time.time())
-        channel = next((x["name"] for x in list_brands() if x["id"] == brand_id),
-                       "Selected channel")
-        record = {
-            "id": job_id, "filename": filename[:140],
-            "created_at": now, "updated_at": now, "status": "queued",
-            "progress": 1, "note": "Queued for fast full-length branding",
-            "mode": "brand_only", "clip_count": 1, "clip_length": 0,
-            "layout": "original", "captions": "none", "brand_name": "",
-            "rights": rights, "audio_rights": audio_rights,
-            "originality": originality, "target_platform": "facebook_reels",
-            "rights_evidence": "", "brand_id": brand_id, "channel_name": channel,
-            "logo_position": logo_position,
-            "logo_size": logo_size, "logo_opacity": logo_opacity,
-            "logo_already_embedded": logo_already_embedded,
-            "subtitle_mode": subtitle_mode, "subtitle_style": subtitle_style,
-            "follow_banner": follow_banner,
-            "keep_existing_text": keep_existing_text,
-            "performance_permission": performance_permission,
-            "release_reference": release_reference.strip(),
-            "cleanup_regions": masks,
-            "cleanup_authorized": bool(cleanup_authorized),
-            "auto_cleanup": bool(auto_cleanup),
-            "crop_top": crop_top, "crop_bottom": crop_bottom,
-            "source": str(source), "logo": str(logo_snapshot) if logo_snapshot else None,
-            "review": None, "clips": [], "warnings": [],
-            "zip_file": None, "transcript": ""
-        }
-        save_job(record)
+        record = create_record(filename, source=source)
         cleanup_old_jobs()
-        EXECUTOR.submit(process_brand_only, job_id)
+        EXECUTOR.submit(process_brand_only, record["id"])
         return public_job(record)
     except (Exception, asyncio.CancelledError):
         if source is not None:
             remove_source(source)
-        shutil.rmtree(folder, ignore_errors=True)
+        if record is not None:
+            shutil.rmtree(job_dir(record["id"]), ignore_errors=True)
         raise
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_link_processing(job_id: str, x_access_key: str | None = Header(default=None)):
+    protect(x_access_key)
+    with LOCK:
+        job = read_job(job_id)
+        if job.get("source_type") != "link":
+            raise HTTPException(409, "This job does not support link-processing cancellation.")
+        if job.get("status") == "cancelled":
+            return public_job(job)
+        if job.get("status") not in ACTIVE_JOB_STATUSES:
+            raise HTTPException(409, "Processing has already finished.")
+        update_job(job_id, cancel_requested=True,
+                   note="Stopping processing and removing temporary files…")
+        if job["status"] == "queued":
+            update_job(job_id, status="cancelled", stage="cancelled", progress=0,
+                       note="Processing cancelled. No video was downloaded.")
+        return public_job(read_job(job_id))
 
 
 
@@ -1070,6 +1247,16 @@ async def reframe_saved_clip(
             "detail": "A new focused copy is being rendered; original clip is unchanged."}
 
 
+class TemporaryArchiveResponse(FileResponse):
+    """Release an on-demand ZIP even when response delivery is interrupted."""
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
+
+
 def archive_on_demand(job: dict, output_dir: Path, filename: str):
     """Build a downloadable ZIP outside /data, without permanently duplicating MP4s."""
     fd, temporary = tempfile.mkstemp(prefix="shorts-download-", suffix=".zip")
@@ -1102,8 +1289,7 @@ def archive_on_demand(job: dict, output_dir: Path, filename: str):
                 "review": job.get("review"),
                 "note": "Export does not establish copyright clearance or monetization eligibility.",
             }, ensure_ascii=False, indent=2))
-        return FileResponse(path, filename=filename, media_type="application/zip",
-                            background=BackgroundTask(lambda: path.unlink(missing_ok=True)))
+        return TemporaryArchiveResponse(path, filename=filename, media_type="application/zip")
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -1154,7 +1340,10 @@ def prepare_export_download(job_id: str, payload: ExportDownloadRequest, request
 def confirm_export_download(job_id: str, token: str, request: Request,
                             x_access_key: str | None = Header(default=None)):
     protect_media(request, x_access_key)
-    result = downloads.confirm(job_id, token)
+    # A thumbnail being rendered must finish before acknowledgement deletes its
+    # cached image, otherwise that render could recreate the image after cleanup.
+    with THUMB_LOCK:
+        result = downloads.confirm(job_id, token)
     return {**result, "job": public_job(read_job(job_id))}
 
 

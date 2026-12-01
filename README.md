@@ -1,11 +1,12 @@
 # Shorts Factory
 
-**One long video → a batch of branded vertical Shorts.** A standalone, self-hosted editing studio, built for the GitHub repository customerservice-prog/Shorts-Factory.
+**Paste a video link → save your finished, branded video.** A standalone, self-hosted editing studio with full-video branding and vertical Shorts, built for the GitHub repository customerservice-prog/Shorts-Factory.
 
 ## Features
 
 - Drag-and-drop video upload: MP4, MOV, MKV, WEBM, M4V
 - Brand full-length videos, including one-hour recordings up to 8 GB per file by default
+- Automatically convert 1–20 supported YouTube/Facebook links and apply the same full-video logo, cleanup, caption and banner settings; only the final branded exports are offered for download
 - Local speech transcription with Faster Whisper (no paid LLM API key)
 - Speech-aware highlight ranking and non-overlapping clip selection
 - Choose 1–10 clips, targeting 20, 30, 45 or 60 seconds
@@ -61,9 +62,19 @@ IMPORTANT: Railway and storage can incur hosting costs. No paid AI API is needed
 - Full-length uploads use separate requests for each part. Railway can close an individual upload request after five minutes.
 - Opening the studio with the access key authorizes media playback and downloads. Playback and large MP4 downloads can use HTTP byte ranges.
 - Processing jobs are local; active jobs interrupted by an app restart cannot be resumed.
-- The editing tools process direct uploads. ClipConvert separately accepts supported public YouTube and Facebook video links, using the same login and Railway service.
+- Full-video editing accepts uploads or supported public YouTube/Facebook links. Link jobs download their own private temporary source, then run the same branding pipeline in the same worker. There is no intermediate download/upload step or separate converter job. Full duration and original audio are preserved. The standalone ClipConvert tools remain available for conversions that do not need studio processing.
+- Link extraction uses the embedded converter's URL validation, best-available media selection, public extraction fallbacks and provider-specific errors. Private/sign-in-restricted media still requires an original file upload. Link sources are limited to a verified duration of four hours and `MAX_FULL_UPLOAD_MB`; upload limits are unchanged.
+- Temporary link sources, download fragments and render intermediates are removed on success, failure and cancellation. Cancellation is observed at the next processing checkpoint. On restart, unfinished link work is marked interrupted and its temporary files are removed; the saved source URL can be submitted again.
 - Studio media stays available until a confirmed save. A prepared download receipt identifies the exact output files and versions in that download. Full downloads and sequential byte ranges must complete before confirmation is accepted. Saving one clip removes that clip and its cached thumbnail/ZIP; the other exports and project history remain. ZIP receipts remove only the included files, preserving any newer exports created afterward.
 - ClipConvert media and SQLite state use `DATA_DIR/clipconvert`, separate from studio projects, original logos, and model caches. Converter-specific settings use the `CLIPCONVERT_` prefix. Set `CLIPCONVERT_PREFER_IPV6=1` only when outbound IPv6 is enabled for this service.
+
+### Automatic link-processing API
+
+`POST /api/brand-links` accepts authenticated form data with `urls` (one supported link per line, up to 20) and the same branding/rights settings as `/api/brand-only`. Settings include the channel logo, position/size/opacity, caption mode/style, follow banner, existing-text mode, cleanup permission/regions, crops and rights acknowledgements. Equivalent URLs are deduplicated. The response is HTTP 202 with `{"jobs": [...]}`, containing one independent studio job per source.
+
+Poll the existing `GET /api/jobs/{id}` endpoint. Link jobs include `source_type: "link"`, `source_provider`, `source_url`, `stage`, `progress` and `note`. Their stages progress through `queued`, `converting`, `processing` and `completed`; failures/cancellations are terminal. The processing status adds `downloading` to the existing studio statuses. Only verified final exports appear in `clips` and can use the existing download-receipt endpoints.
+
+`POST /api/jobs/{id}/cancel` requests cancellation of an active link job. Queued jobs stop immediately; running jobs expose `cancel_requested: true` until cleanup finishes and the status becomes `cancelled`. Final exports continue to require a completed download followed by save confirmation before server-side removal.
 
 ## Copyright and monetization
 
@@ -74,10 +85,10 @@ For the clearest commercial workflow, use your own content, content you have lic
 ## Testing
 
 - python -m unittest discover -s tests -v
-- python -m py_compile app.py pipeline.py
+- python -m py_compile app.py pipeline.py link_pipeline.py
 - node --check static/app.js
 
-Tests cover clip selection fallback, title generation, highlight scoring, subtitle generation and ASS time formatting. Full FFmpeg/Whisper output requires an integration test with a real permitted video.
+Tests cover clip selection, captions, branding, source validation, cancellation/restart cleanup and confirmed-save deletion. The automatic-link media tests use synthetic video and real FFmpeg to verify conversion, visible logo placement, full duration, original audio and final-download cleanup. Live provider access and Whisper speech quality require a permitted real source.
 
 ## Operational limitations
 

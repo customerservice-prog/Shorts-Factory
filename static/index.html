@@ -7,7 +7,7 @@
   <title>Shorts Factory — AI Clip Studio</title>
   <meta name="description" content="Turn long videos into captioned, branded, vertical Shorts with a private editing studio.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=17">
+  <link rel="stylesheet" href="/style.css?v=18">
 </head>
 <body>
   <div class="app-shell">
@@ -25,9 +25,9 @@
       <div class="sidebar-bottom">
         <div class="sidebar-guide">
           <p class="guide-eyebrow">THE WORKFLOW</p>
-          <div><span>1</span> Upload a video</div>
-          <div><span>2</span> Pick your style</div>
-          <div><span>3</span> Download clips</div>
+          <div><span>1</span> Paste a link or upload</div>
+          <div><span>2</span> Apply your channel style</div>
+          <div><span>3</span> Save the finished video</div>
         </div>
         <div class="engine-chip"><span class="green-dot"></span><span>PRIVATE LOCAL ENGINE</span></div>
         <p class="mini-legal">No paid AI API required. Hosting costs may apply. Review source rights and clips before publishing.</p>
@@ -48,7 +48,7 @@
           <div class="hero-copy">
             <div class="eyebrow"><span class="sparkle">✦</span> YOUR CREATOR WORKSPACE</div>
             <h1>Full-length videos. <br><span>Your channel brand.</span></h1>
-            <p>Choose your videos, add Bajo Mundo TV branding, and download complete videos with their original audio. No automatic cutting.</p>
+            <p>Paste a video link or choose your files. Add Bajo Mundo TV branding, automatic captions, and your follow banner, then save the finished full-length MP4.</p>
             <div class="hero-chips"><span>▶ Preserve complete videos</span><span>▣ Automatic channel logo</span><span>↗ Batch processing</span></div>
           </div>
           <div class="hero-art" aria-hidden="true">
@@ -59,10 +59,12 @@
           </div>
         </div>
 
+        <div id="brandWorkspaceHome"><div id="brandWorkspace">
         <section id="activePanel" class="panel progress-panel hidden" aria-live="polite">
           <div class="progress-top"><div><div class="eyebrow">YOUR VIDEO IS IN PRODUCTION</div><h2 id="progressHeadline">Preparing your new shorts</h2><p id="progressNote">Starting...</p></div><strong class="percent" id="progressPercent">0%</strong></div>
           <div class="progress-track"><span id="progressFill"></span></div>
           <div class="progress-steps"><span id="step1">01 · UPLOAD</span><span id="step2">02 · FIND HIGHLIGHTS</span><span id="step3">03 · EDIT</span><span id="step4">04 · EXPORT</span></div>
+          <div class="pipeline-progress-actions"><button id="pipelineCancel" type="button" hidden>Cancel this video</button><button id="pipelineNewVideo" type="button" hidden>Start another video</button><span id="pipelineProgressHint"></span></div>
         </section>
         <section id="results" class="results review-studio hidden">
           <div class="results-heading">
@@ -149,11 +151,22 @@
         <section class="brand-quick" id="brandQuick" aria-label="Batch brand entire videos">
           <div class="brand-quick-head">
             <span class="eyebrow"><span class="ready-dot"></span> FAST MODE · NO CUTTING</span>
-            <h2>Brand full videos. Automatically.</h2>
-            <p>Select one video or a batch of videos. Shorts Factory keeps your entire footage and original audio, applies the original Bajo Mundo TV logo, and can add Spanish speech subtitles and a short follow banner. No highlight cuts.</p>
+            <h2 id="brandQuickTitle">Brand full videos. Automatically.</h2>
+            <p id="brandQuickDescription">Select one video or a batch. Keep the complete footage and original audio, clean old graphics, and add your channel logo, speech captions, and a short follow banner.</p>
+          </div>
+          <div class="brand-source-switch" role="group" aria-label="Video source">
+            <button id="brandSourceFile" type="button" class="active" aria-pressed="true">↑ Upload videos</button>
+            <button id="brandSourceLink" type="button" aria-pressed="false">⇄ Paste video links</button>
           </div>
           <div class="brand-quick-grid">
             <div>
+              <div id="brandLinkSource" class="brand-link-source hidden">
+                <label for="brandLinks">YouTube or Facebook links</label>
+                <textarea id="brandLinks" rows="4" placeholder="Paste a YouTube or Facebook video link" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="brandLinkHint brandLinkStatus"></textarea>
+                <p id="brandLinkHint">One link per line · Up to 20 videos</p>
+                <p id="brandLinkStatus" class="brand-link-status" role="status">Paste a link to get started.</p>
+                <ol class="brand-pipeline-steps" aria-label="Automatic video workflow"><li><span>1</span><div><strong>Convert your link</strong><small>Get the full video and its original audio.</small></div></li><li><span>2</span><div><strong>Apply your channel style</strong><small>Smart cleanup, logo, captions, and follow banner.</small></div></li><li><span>3</span><div><strong>Save the final branded MP4</strong><small>Your finished video appears in My exports.</small></div></li></ol>
+              </div>
               <div class="brand-file-drop" id="brandBatchDrop" role="button" tabindex="0" aria-label="Choose one or more entire videos">
                 <input id="brandBatchFiles" type="file" accept=".mp4,.mov,.webm,.mkv,.m4v,video/*" multiple hidden>
                 <div class="brand-drop-icon">▶</div>
@@ -168,7 +181,7 @@
                 <div id="brandExistingTextOptions"></div>
               </fieldset>
             </div>
-            <div class="brand-quick-controls">
+            <details id="brandSettings" class="brand-settings" open><summary><strong>Your channel style</strong><small id="brandSettingsSummary">Bajo Mundo TV · Automatic captions · Follow banner</small><span>Customize settings</span></summary><div class="brand-quick-controls">
               <label for="brandOnlyProfile">Apply this channel logo</label>
               <select id="brandOnlyProfile"><option value="bajo-mundo" selected>Bajo Mundo TV · Original logo</option><option value="bajo-mundo-studio">Bajo Mundo TV · Alternative watermark</option></select>
               <div class="brand-custom-upload">
@@ -232,8 +245,6 @@
                   <button type="button" id="cleanupClear">Clear all boxes</button>
                 </div>
                 <p id="cleanupInfo" role="status">Select a video. Smart cleanup runs automatically on authorized exports, while you can also preview suggestions and draw your own removal boxes.</p>
-                <label class="cleanup-authorized"><input type="checkbox" id="cleanupAuthorized">
-                  I own or have permission to modify the old graphics and attribution.</label>
                 <p class="cleanup-limit">Smart cleanup estimates missing pixels and may blur complex footage. Text suggestions can be automatically applied only after permission is confirmed; uncertain graphic areas remain review-only. Every full-length export requires visual review before publishing. Batch manual boxes use the same positions in each video.</p>
               </section>
               <div class="brand-show-style">
@@ -271,14 +282,16 @@
                 </div>
                 <p>Top/bottom crops change the visible picture, not the duration. Even if you filmed the artist yourself, audio/composition and performance rights need separate verification. The studio cannot guarantee Facebook approval or prevent claims.</p>
               </details>
-            </div>
+            </div></details>
           </div>
+          <label class="cleanup-authorized brand-source-permission"><input type="checkbox" id="cleanupAuthorized"> I own or have permission to convert these videos and modify their old graphics and attribution.</label>
           <label class="brand-rights-ack"><input id="brandRightsAcknowledged" type="checkbox"> I understand that changing branding does not grant copyright permission or Facebook monetization approval.</label>
           <div class="brand-quick-footer">
             <button id="brandBatchSubmit" type="button" disabled>Brand full videos <span>↗</span></button>
             <div id="brandBatchStatus" role="status">Uploads are temporary. Get your finished MP4s under My exports.</div>
           </div>
         </section>
+        </div></div>
 
         <div class="editor-heading"><div><span class="eyebrow">OPTIONAL · HIGHLIGHT CUTS</span><h2 id="editorHeadline">Create highlight clips instead</h2></div><span>Upload → customize → generate</span></div>
         <form id="createForm" class="form-grid">
@@ -364,9 +377,12 @@
 
       <div class="page-content hidden" id="pageLibrary"><div class="eyebrow">EXPORT LIBRARY</div><h1 class="library-heading">Your clips. <span>All together.</span></h1><p class="library-intro">Review jobs, play finished clips, and download your exports.</p><div id="libraryList" class="history-list library-list"></div></div>
       <div class="page-content converter-page hidden" id="pageConvert">
-        <div class="converter-heading"><div><div class="eyebrow">CLIPCONVERT</div><h1>Convert. <span>Save. Create.</span></h1><p>Turn a YouTube or Facebook video into an MP4 or MP3, then save it to your computer.</p></div><a class="converter-back" id="converterBack" href="/">Back to your studio ↗</a></div>
-        <div class="converter-state" id="converterState" role="status">Unlock your studio to open ClipConvert.</div>
-        <iframe id="converterFrame" class="converter-frame hidden" title="ClipConvert video conversion" allow="clipboard-read; clipboard-write" referrerpolicy="same-origin"></iframe>
+        <div class="converter-heading"><div><div class="eyebrow">CLIPCONVERT · YOUR CHANNEL WORKFLOW</div><h1>Paste a link.<br><span>Get your branded video.</span></h1><p>Convert a YouTube or Facebook video, apply your channel style automatically, and save the final full-length MP4.</p></div><a class="converter-back" id="converterBack" href="/">Upload from your device ↗</a></div>
+        <div id="converterPipelineMount"></div>
+        <details id="standaloneConverter" class="standalone-converter"><summary><strong>Basic conversion only</strong><span>Save an MP4 or MP3 without channel edits</span></summary>
+          <div class="converter-state" id="converterState" role="status">Unlock your studio to open basic conversion.</div>
+          <iframe id="converterFrame" class="converter-frame hidden" title="Basic ClipConvert video conversion" allow="clipboard-read; clipboard-write" referrerpolicy="same-origin"></iframe>
+        </details>
       </div>
       <footer class="footer">SHORTS FACTORY <span>✦</span> CREATE MORE. SCROLL LESS. <small>© 2026 Shorts Factory</small></footer>
     </main>
@@ -381,6 +397,6 @@
   </section>
   <div class="toast hidden" id="toast" role="status"></div>
   <script src="/safe-download.js?v=1" defer></script>
-  <script src="/app.js?v=17" defer></script>
+  <script src="/app.js?v=18" defer></script>
 </body>
 </html>

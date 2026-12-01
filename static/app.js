@@ -13,6 +13,9 @@
   let fullVideoPreviewRequest = 0;
   let brandBatchFiles = [];
   let brandBatchBusy = false;
+  let brandSourceMode = "file";
+  let pipelineCancelBusy = false;
+  let linkBatchIds = [];
   let cleanupRegions = [];
   let cleanupSuggestions = [];
   let cleanupVideoUrl = null;
@@ -585,10 +588,14 @@
 
   function statusLabel(status, fullVideo) {
     return ({
-      queued: "Queued", analyzing: fullVideo ? "Analyzing video" : "Finding highlights",
+      queued: "Queued", downloading: "Converting link", analyzing: fullVideo ? "Analyzing video" : "Finding highlights",
       rendering: fullVideo ? "Rendering video" : "Editing shorts",
-      completed: "Ready", failed: "Failed", interrupted: "Interrupted"
+      completed: "Ready", failed: "Failed", interrupted: "Interrupted", cancelled: "Cancelled"
     })[status] || "Unknown";
+  }
+
+  function isJobActive(job) {
+    return Boolean(job && ["queued", "downloading", "analyzing", "rendering"].includes(job.status));
   }
 
   function clipAvailable(clip) {
@@ -606,20 +613,35 @@
       return;
     }
     panel.classList.remove("hidden");
+    const fromLink = job.source_type === "link";
     $("progressHeadline").textContent = job.status === "failed" ? "Processing needs attention" :
       job.status === "interrupted" ? "Processing was interrupted" :
+      job.status === "cancelled" ? "Processing cancelled" :
+      fromLink && job.status === "downloading" ? "Converting your video link" :
+      fromLink ? "Creating your full branded video" :
       job.mode === "brand_only" ? "Branding your full video" : "Creating your shorts";
-    $("progressNote").textContent = job.note || "Processing...";
+    $("progressNote").textContent = job.error || job.note || "Processing...";
     $("progressPercent").textContent = (job.progress || 0) + "%";
     $("progressFill").style.width = (job.progress || 0) + "%";
     ["step1", "step2", "step3", "step4"].forEach((id, index) => {
-      $(id).classList.toggle("reached", (job.progress || 0) >= [2, 12, 40, 96][index]);
+      $(id).textContent = fromLink ? ["01 · CONVERT", "02 · CLEAN & BRAND", "03 · RENDER", "04 · FINAL MP4"][index] :
+        job.mode === "brand_only" ? ["01 · UPLOAD", "02 · CLEAN & BRAND", "03 · RENDER", "04 · EXPORT"][index] :
+          ["01 · UPLOAD", "02 · FIND HIGHLIGHTS", "03 · EDIT", "04 · EXPORT"][index];
+      const thresholds = fromLink ? [2, 40, 67, 96] : [2, 12, 40, 96];
+      $(id).classList.toggle("reached", (job.progress || 0) >= thresholds[index]);
     });
+    $("pipelineCancel").hidden = !fromLink || !isJobActive(job);
+    $("pipelineCancel").disabled = pipelineCancelBusy || Boolean(job.cancel_requested);
+    $("pipelineCancel").textContent = job.cancel_requested ? "Cancelling this video…" : "Cancel this video";
+    $("pipelineNewVideo").hidden = !fromLink || isJobActive(job);
+    $("pipelineProgressHint").textContent = fromLink && isJobActive(job) ?
+      (linkBatchIds.includes(job.id) && linkBatchIds.length > 1 ? linkBatchIds.length + " videos queued. Follow every video in My exports." :
+        "The final branded MP4 will appear here when processing finishes.") : "";
   }
 
   function historyMarkup(job) {
     const date = new Date((job.created_at || 0) * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-    const canDelete = !["queued", "analyzing", "rendering"].includes(job.status);
+    const canDelete = !isJobActive(job);
     const first = (job.clips || []).find(clipAvailable);
     const poster = first ? '<img class="history-poster" data-thumb-job="' + esc(job.id) +
       '" data-clip-thumb="' + esc(first.file) + '" alt="Video thumbnail" loading="lazy">' : '<span>▶</span>';
@@ -627,11 +649,11 @@
     return '<article class="history-item"><span class="history-file-icon">' + poster + '</span>' +
       '<div class="history-details"><strong title="' + esc(job.filename) + '">' + esc(job.filename) + '</strong>' +
       '<p>' + esc(date) + (fullVideo ?
-      ' · Full video' + (job.clip_length ? ' · ' + clock(job.clip_length) : '') :
+      ' · Full video' + (job.source_type === "link" ? ' · ' + (job.source_provider === "facebook" ? "Facebook" : "YouTube") : '') + (job.clip_length ? ' · ' + clock(job.clip_length) : '') :
       ' · ' + esc((job.clips || []).length || job.clip_count) +
       ' clips · ' + esc(job.clip_length) + 's target') + '</p></div>' +
       '<span class="status-tag ' + esc(job.status) + '">' + esc(job.status === "completed" && !availableExports(job) ? "Saved on computer" : statusLabel(job.status, fullVideo)) +
-      (fullVideo && job.status === "rendering" ? ' · ' + esc(job.progress || 0) + '%' : '') + '</span>' +
+      (fullVideo && isJobActive(job) ? ' · ' + esc(job.progress || 0) + '%' : '') + '</span>' +
       '<button type="button" data-view="' + esc(job.id) + '">' + (job.status === "completed" ? "Open studio ↗" : "View status") + '</button>' +
       (canDelete ? '<button type="button" class="delete-btn" data-delete="' + esc(job.id) + '" aria-label="Delete project">×</button>' : "") +
       '</article>';
@@ -711,6 +733,7 @@
     $("editorHeadline").textContent = "Create highlight clips instead";
     const fullVideo = job.mode === "brand_only";
     $("resultsTitle").textContent = fullVideo ? "Your full branded video" : "Meet your new shorts";
+    $("newProjectBtn").textContent = job.source_type === "link" ? "＋ Brand another link" : "＋ Brand full videos";
     $("galleryTitle").textContent = fullVideo ? "Full-length export" : "All clips";
     $("reframeTool").classList.toggle("hidden", fullVideo);
     $("savedSmartClean").classList.remove("hidden");
@@ -831,11 +854,11 @@
       }
       $("systemState").textContent = "Engine ready";
       renderHistory();
-      const working = jobs.find(j => ["queued", "analyzing", "rendering"].includes(j.status));
-      if (working) activeJobId = working.id;
+      const working = jobs.find(isJobActive);
+      if (!jobs.some(j => j.id === activeJobId && isJobActive(j)) && working) activeJobId = working.id;
       if (!showingNewProject) {
-        if (activeJobId) renderProgress(jobs.find(j => j.id === activeJobId));
         const selected = jobs.find(j => j.id === selectedJobId);
+        renderProgress(selected || jobs.find(j => j.id === activeJobId));
         if (selected?.status === "completed") {
           renderResults(selected);
           updateReframeStatus(selected);
@@ -1042,7 +1065,7 @@
     if (selectedJobId !== jobId) renderResults(job);
     showingNewProject = false;
     selectClip(index, true);
-    showPage("create", false);
+    showPage(job.source_type === "link" ? "convert" : "create", false);
     $("results").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -1126,6 +1149,7 @@
 
 
   async function updateFullVideoPreview(fetchLogo=false) {
+    updateBrandSettingsSummary();
     const logo = $("watermarkPreviewImg");
     const profile = channelProfiles.find(p => p.id === $("brandOnlyProfile").value);
     const skipped = $("brandLogoAlreadyEmbedded").checked;
@@ -1134,7 +1158,7 @@
     $("brandLogoSizeValue").textContent = percent + "%";
     $("brandLogoOpacityValue").textContent = alpha + "%";
     const keepExistingText = $("brandSubtitleMode").value === "existing" ||
-      !!$("brandExistingTextOptions").querySelector('input[value="0"]:checked');
+      (brandSourceMode === "file" && !!$("brandExistingTextOptions").querySelector('input[value="0"]:checked'));
     $("showBannerDemo").hidden = keepExistingText || !$("brandFollowBanner").checked;
     $("showCaptionDemo").hidden = keepExistingText || $("brandSubtitleMode").value === "none";
     $("showCaptionDemo").classList.toggle("clean", $("brandSubtitleStyle").value === "clean");
@@ -1512,6 +1536,199 @@
     }
   }
 
+  function parseBrandLinks(value) {
+    const lines = [...new Set(String(value || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
+    if (!lines.length) return {urls: [], error: "Paste a YouTube or Facebook video link."};
+    if (lines.length > 20) return {urls: [], error: "Add up to 20 video links at a time."};
+    const hosts = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+      "youtube-nocookie.com", "www.youtube-nocookie.com", "youtu.be", "www.youtu.be",
+      "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "fb.watch", "www.fb.watch"]);
+    const urls = [];
+    for (let index = 0; index < lines.length; index++) {
+      try {
+        const url = new URL(/^https?:\/\//i.test(lines[index]) ? lines[index] : "https://" + lines[index]);
+        if (!["https:", "http:"].includes(url.protocol) || !hosts.has(url.hostname.toLowerCase()) ||
+            url.username || url.password || url.port) throw new Error("unsupported");
+        urls.push(url.href);
+      } catch (_) {
+        return {urls: [], error: "Line " + (index + 1) + ": enter a YouTube or Facebook video link."};
+      }
+    }
+    return {urls: [...new Set(urls)], error: ""};
+  }
+
+  function updateBrandSettingsSummary() {
+    const profile = channelProfiles.find(item => item.id === $("brandOnlyProfile").value);
+    const keepText = $("brandSubtitleMode").value === "existing";
+    const parts = [$("brandLogoAlreadyEmbedded").checked ? "Keep existing logo" : (profile?.name || "Bajo Mundo TV")];
+    if (!keepText && $("autoCleanup").checked) parts.push("Smart cleanup");
+    if (keepText) parts.push("Keep existing text");
+    else if ($("brandSubtitleMode").value === "auto") parts.push("Automatic captions");
+    if (!keepText && $("brandFollowBanner").checked) parts.push("Follow banner");
+    $("brandSettingsSummary").textContent = parts.join(" · ");
+  }
+
+  function setBrandSourceMode(mode) {
+    if (brandBatchBusy && mode !== brandSourceMode) return;
+    const changed = mode !== brandSourceMode;
+    brandSourceMode = mode === "link" ? "link" : "file";
+    const fromLink = brandSourceMode === "link";
+    $("brandWorkspace").dataset.source = brandSourceMode;
+    $("brandSourceFile").classList.toggle("active", !fromLink);
+    $("brandSourceFile").setAttribute("aria-pressed", String(!fromLink));
+    $("brandSourceLink").classList.toggle("active", fromLink);
+    $("brandSourceLink").setAttribute("aria-pressed", String(fromLink));
+    $("brandLinkSource").classList.toggle("hidden", !fromLink);
+    $("brandBatchDrop").classList.toggle("hidden", fromLink);
+    $("brandQuickTitle").textContent = fromLink ? "Your link. Your finished video." : "Brand full videos. Automatically.";
+    $("brandQuickDescription").textContent = fromLink ?
+      "Use Bajo Mundo TV's automatic style or customize it below. The full video is converted, edited, and prepared as one final MP4." :
+      "Select one video or a batch. Keep the complete footage and original audio, clean old graphics, and add your channel logo, speech captions, and a short follow banner.";
+    if (changed) {
+      $("brandSettings").open = !fromLink;
+      $("brandBatchStatus").textContent = fromLink ?
+        "Your finished branded videos will appear in My exports." :
+        "Choose your videos and channel style, then create full-length MP4s.";
+    }
+    if (fromLink) {
+      $("cleanupVideo").pause();
+      cleanupInfo("Smart cleanup scans the converted video automatically. Review the finished MP4 before publishing.");
+    } else if (changed) {
+      cleanupInfo(brandBatchFiles.length ?
+        "Preview the first selected video, or let smart cleanup scan it automatically." :
+        "Select your videos to preview existing on-screen text, logos and stickers.");
+    }
+    updateBrandBatchButton();
+    if (changed) updateFullVideoPreview();
+  }
+
+  function brandSettingsSnapshot() {
+    return {
+      brandId: $("brandOnlyProfile").value,
+      logoPosition: $("brandOnlyPosition").value,
+      logoSize: $("brandLogoSize").value,
+      logoOpacity: $("brandLogoOpacity").value,
+      logoAlreadyEmbedded: $("brandLogoAlreadyEmbedded").checked,
+      textMode: $("brandSubtitleMode").value,
+      subtitleStyle: $("brandSubtitleStyle").value,
+      followBanner: $("brandFollowBanner").checked,
+      performancePermission: $("brandPerformancePermission").value,
+      releaseReference: $("brandReleaseReference").value,
+      cleanupRegions: brandSourceMode === "link" ? [] : cleanupRegions.map(region => ({...region})),
+      cleanupAuthorized: $("cleanupAuthorized").checked,
+      autoCleanup: $("autoCleanup").checked,
+      cropTop: Number($("brandCropTop").value),
+      cropBottom: Number($("brandCropBottom").value),
+      rights: $("brandOnlyRights").value,
+      audioRights: $("brandOnlyAudio").value,
+      originality: $("brandOnlyOriginality").value,
+      rightsAcknowledged: $("brandRightsAcknowledged").checked
+    };
+  }
+
+  function validateBrandSettings(settings, needsAutomaticCleanup) {
+    if (!settings.rightsAcknowledged) throw new Error("Acknowledge the publishing-rights notice.");
+    if (![settings.cropTop, settings.cropBottom].every(n => Number.isInteger(n) && n >= 0 && n <= 25) ||
+        settings.cropTop + settings.cropBottom > 40) throw new Error("Crop 0–25% per edge, maximum 40% combined.");
+    if ((settings.cleanupRegions.length || needsAutomaticCleanup) && !settings.cleanupAuthorized)
+      throw new Error("Confirm permission to convert the footage and modify its old graphics before continuing.");
+  }
+
+  function brandForm(settings, keepExistingText) {
+    const form = new FormData();
+    form.append("brand_id", settings.brandId);
+    form.append("logo_position", settings.logoPosition);
+    form.append("logo_size", settings.logoSize);
+    form.append("logo_opacity", settings.logoOpacity);
+    form.append("logo_already_embedded", String(settings.logoAlreadyEmbedded));
+    form.append("subtitle_mode", keepExistingText ? "none" : settings.textMode);
+    form.append("subtitle_style", settings.subtitleStyle);
+    form.append("follow_banner", String(!keepExistingText && settings.followBanner));
+    form.append("keep_existing_text", String(keepExistingText));
+    form.append("performance_permission", settings.performancePermission);
+    form.append("release_reference", settings.releaseReference);
+    form.append("cleanup_regions", JSON.stringify(settings.cleanupRegions));
+    form.append("cleanup_authorized", String(settings.cleanupAuthorized));
+    form.append("auto_cleanup", String(!keepExistingText && settings.autoCleanup));
+    form.append("crop_top", String(settings.cropTop));
+    form.append("crop_bottom", String(settings.cropBottom));
+    form.append("rights", settings.rights);
+    form.append("audio_rights", settings.audioRights);
+    form.append("originality", settings.originality);
+    form.append("rights_acknowledged", String(settings.rightsAcknowledged));
+    return form;
+  }
+
+  async function submitBrandLinks() {
+    if (brandBatchBusy) return;
+    const parsed = parseBrandLinks($("brandLinks").value);
+    if (parsed.error) {
+      $("brandLinkStatus").textContent = parsed.error;
+      $("brandLinks").focus();
+      return;
+    }
+    const settings = brandSettingsSnapshot();
+    const keepExistingText = settings.textMode === "existing";
+    try { validateBrandSettings(settings, !keepExistingText && settings.autoCleanup); }
+    catch (error) { $("brandBatchStatus").textContent = error.message; return toast(error.message); }
+    brandBatchBusy = true;
+    updateBrandBatchButton();
+    $("brandBatchStatus").textContent = "Adding your video links…";
+    try {
+      const form = brandForm(settings, keepExistingText);
+      form.append("urls", parsed.urls.join("\n"));
+      const response = await api("/api/brand-links", {method: "POST", body: form});
+      const accepted = (await response.json()).jobs;
+      if (!Array.isArray(accepted) || !accepted.length || !accepted.every(job => job.id))
+        throw new Error("The server did not return a video job. Check My exports before trying again.");
+      linkBatchIds = accepted.map(job => job.id);
+      jobs = [...accepted, ...jobs.filter(job => !linkBatchIds.includes(job.id))];
+      const first = accepted[0];
+      activeJobId = first.id;
+      selectedJobId = first.id;
+      pendingCompletionId = first.id;
+      showingNewProject = false;
+      renderedResultsKey = "";
+      renderedHistoryKey = "";
+      $("results").classList.add("hidden");
+      document.body.classList.add("has-results");
+      document.body.classList.remove("show-editor");
+      renderHistory();
+      renderProgress(first);
+      $("brandBatchStatus").textContent = accepted.length + (accepted.length === 1 ? " video accepted." : " videos accepted.");
+      $("activePanel").scrollIntoView({behavior: "smooth", block: "start"});
+      toast(accepted.length === 1 ? "Your link is being converted and branded. The final MP4 will appear here." :
+        accepted.length + " videos queued. Follow every video in My exports.");
+      await refreshJobs().catch(() => {});
+    } catch (error) {
+      $("brandBatchStatus").textContent = error.message;
+      toast("Unable to start the video: " + error.message);
+    } finally {
+      brandBatchBusy = false;
+      updateBrandBatchButton();
+    }
+  }
+
+  async function cancelLinkProcessing() {
+    const job = jobs.find(item => item.id === selectedJobId) || jobs.find(item => item.id === activeJobId);
+    if (!job || job.source_type !== "link" || !isJobActive(job) || pipelineCancelBusy) return;
+    pipelineCancelBusy = true;
+    renderProgress(job);
+    try {
+      const response = await api("/api/jobs/" + encodeURIComponent(job.id) + "/cancel", {method: "POST"});
+      const updated = await response.json();
+      const index = jobs.findIndex(item => item.id === job.id);
+      if (index >= 0) jobs[index] = updated;
+      renderProgress(updated);
+      renderHistory();
+      toast("Cancellation requested for this video. Other queued videos will continue.");
+    } catch (error) { toast("Unable to cancel: " + error.message); }
+    finally {
+      pipelineCancelBusy = false;
+      renderProgress(jobs.find(item => item.id === job.id));
+    }
+  }
+
   function pickBrandBatchFiles(files) {
     if (brandBatchBusy) return;
     const all = Array.from(files || []);
@@ -1556,66 +1773,52 @@
   }
   function updateBrandBatchButton() {
     const b = $("brandBatchSubmit");
+    const fromLink = brandSourceMode === "link";
+    const parsed = parseBrandLinks($("brandLinks").value);
     const textMode = $("brandSubtitleMode").value;
     const textOptions = [...$("brandExistingTextOptions").querySelectorAll("input")];
     const keepsText = textMode === "existing";
-    $("brandExistingTextFiles").classList.toggle("hidden", !textOptions.length || keepsText);
+    $("brandExistingTextFiles").classList.toggle("hidden", fromLink || !textOptions.length || keepsText);
     $("brandExistingTextFiles").disabled = brandBatchBusy;
     $("brandSubtitleStyle").disabled = textMode !== "auto";
     $("brandFollowBanner").disabled = keepsText;
-    const needsAutoCleanup = !keepsText && textOptions.some(option => !option.checked) &&
+    const needsAutoCleanup = !keepsText && (fromLink || textOptions.some(option => !option.checked)) &&
       $("autoCleanup").checked;
-    b.disabled = brandBatchBusy || !brandBatchFiles.length ||
+    const hasSource = fromLink ? !parsed.error : brandBatchFiles.length > 0;
+    b.disabled = brandBatchBusy || !hasSource ||
       !$("brandRightsAcknowledged").checked ||
       (needsAutoCleanup && !$("cleanupAuthorized").checked);
-    b.textContent = brandBatchBusy ? "Uploading batch…" :
+    $("brandSourceFile").disabled = brandBatchBusy;
+    $("brandSourceLink").disabled = brandBatchBusy;
+    $("brandLinks").disabled = brandBatchBusy;
+    $("brandLinkStatus").textContent = $("brandLinks").value.trim() ?
+      (parsed.error || parsed.urls.length + (parsed.urls.length === 1 ? " video link ready." : " video links ready.")) : "Paste a link to get started.";
+    $("brandLinks").setAttribute("aria-invalid", String(Boolean($("brandLinks").value.trim() && parsed.error)));
+    b.textContent = brandBatchBusy ? (fromLink ? "Starting your videos…" : "Uploading batch…") : fromLink ?
+      (parsed.urls.length > 1 ? "Create " + parsed.urls.length + " branded videos ↗" : "Create my branded video ↗") :
       "Brand " + (brandBatchFiles.length || "full") +
       (brandBatchFiles.length === 1 ? " video ↗" : " full videos ↗");
+    updateBrandSettingsSummary();
   }
   async function submitBrandBatch() {
+    if (brandSourceMode === "link") return submitBrandLinks();
     if (brandBatchBusy || !brandBatchFiles.length) return;
-    if (!$("brandRightsAcknowledged").checked) return toast("Acknowledge the publishing-rights notice.");
-    const top = Number($("brandCropTop").value), bottom = Number($("brandCropBottom").value);
-    if (![top,bottom].every(n => Number.isInteger(n) && n >= 0 && n <= 25) || top + bottom > 40)
-      return toast("Crop 0–25% per edge, maximum 40% combined.");
-    const textMode = $("brandSubtitleMode").value;
-    const autoCleanup = $("autoCleanup").checked;
+    const settings = brandSettingsSnapshot();
     const existingTextFiles = new Set(Array.from(
       $("brandExistingTextOptions").querySelectorAll("input:checked"), option => Number(option.value)
     ));
     const queue = brandBatchFiles.map((file, index) => ({
-      file, keepExistingText: textMode === "existing" || existingTextFiles.has(index)
+      file, keepExistingText: settings.textMode === "existing" || existingTextFiles.has(index)
     }));
-    if ((cleanupRegions.length || (autoCleanup && queue.some(item => !item.keepExistingText))) &&
-        !$("cleanupAuthorized").checked)
-      return toast("Confirm permission to remove old on-screen graphics before continuing.");
+    try { validateBrandSettings(settings, settings.autoCleanup && queue.some(item => !item.keepExistingText)); }
+    catch (error) { return toast(error.message); }
     brandBatchBusy = true; updateBrandBatchButton();
     const total = queue.length, failures = [];
     let sent = 0, processed = 0;
     async function worker() {
       while (queue.length) {
         const {file, keepExistingText} = queue.shift();
-        const form = new FormData();
-        form.append("brand_id", $("brandOnlyProfile").value);
-        form.append("logo_position", $("brandOnlyPosition").value);
-        form.append("logo_size", $("brandLogoSize").value);
-        form.append("logo_opacity", $("brandLogoOpacity").value);
-        form.append("logo_already_embedded", $("brandLogoAlreadyEmbedded").checked ? "true" : "false");
-        form.append("subtitle_mode", keepExistingText ? "none" : textMode);
-        form.append("subtitle_style", $("brandSubtitleStyle").value);
-        form.append("follow_banner", String(!keepExistingText && $("brandFollowBanner").checked));
-        form.append("keep_existing_text", String(keepExistingText));
-        form.append("performance_permission", $("brandPerformancePermission").value);
-        form.append("release_reference", $("brandReleaseReference").value);
-        form.append("cleanup_regions", JSON.stringify(cleanupRegions));
-        form.append("cleanup_authorized", $("cleanupAuthorized").checked ? "true":"false");
-        form.append("auto_cleanup", String(!keepExistingText && autoCleanup));
-        form.append("crop_top", String(top));
-        form.append("crop_bottom", String(bottom));
-        form.append("rights", $("brandOnlyRights").value);
-        form.append("audio_rights", $("brandOnlyAudio").value);
-        form.append("originality", $("brandOnlyOriginality").value);
-        form.append("rights_acknowledged", "true");
+        const form = brandForm(settings, keepExistingText);
         try {
           await withVideoUpload(form, file, () => api("/api/brand-only", {method:"POST", body:form}),
             percent => {
@@ -1643,6 +1846,12 @@
   }
   function setupBrandOnly() {
     setupCleanupEditor();
+    $("brandSourceFile").addEventListener("click", () => setBrandSourceMode("file"));
+    $("brandSourceLink").addEventListener("click", () => {
+      setBrandSourceMode("link");
+      $("brandLinks").focus();
+    });
+    $("brandLinks").addEventListener("input", updateBrandBatchButton);
     $("autoCleanup").addEventListener("change",updateBrandBatchButton);
     $("cleanupAuthorized").addEventListener("change",updateBrandBatchButton);
     $("brandCustomLogoBtn").addEventListener("click", () => $("brandCustomLogoFile").click());
@@ -1716,13 +1925,18 @@
         const job = jobs.find((j) => j.id === view.dataset.view);
         if (!job) return;
         activeJobId = job.id;
+        if (job.status !== "completed") selectedJobId = job.id;
+        showingNewProject = false;
+        document.body.classList.add("has-results");
+        document.body.classList.remove("show-editor");
+        $("results").classList.toggle("hidden", job.status !== "completed");
         renderProgress(job);
         if (job.status === "completed") {
           renderResults(job);
-          showPage("create");
+          showPage(job.source_type === "link" ? "convert" : "create");
           $("results").scrollIntoView({ behavior: "smooth" });
         } else {
-          showPage("create");
+          showPage(job.source_type === "link" ? "convert" : "create");
           $("activePanel").scrollIntoView({ behavior: "smooth" });
         }
       } else if (del) remove(del.dataset.delete);
@@ -1773,33 +1987,41 @@
         if (promptText !== null) toast("Caption available to copy.");
       }
     });
-    const openEditor = () => {
+    const openEditor = (page = "create", sourceMode = "file") => {
+      if (brandBatchBusy) return toast("Your videos are being submitted. Wait for this step to finish.");
       // Explicitly enter NEW PROJECT instead of leaving the last exported video
       // in front of the form. The 3.5-second poll must not reopen it.
       showingNewProject = true;
       selectedJobId = null;
+      pendingCompletionId = null;
       renderedResultsKey = "";
       $("results").classList.add("hidden");
       $("activePanel").classList.add("hidden");
       document.body.classList.remove("has-results");
       document.body.classList.add("show-editor");
       resetSource();
-      showPage("create", false);
+      setBrandSourceMode(sourceMode);
+      showPage(page, false);
       $("brandQuick").scrollIntoView({behavior:"smooth",block:"start"});
     };
-    $("newProjectBtn").addEventListener("click", openEditor);
+    $("newProjectBtn").addEventListener("click", () => openEditor(currentPage === "convert" ? "convert" : "create", currentPage === "convert" ? "link" : "file"));
+    $("pipelineNewVideo").addEventListener("click", () => openEditor("convert", "link"));
+    $("pipelineCancel").addEventListener("click", cancelLinkProcessing);
     $("refreshBtn").addEventListener("click", () => refreshJobs().catch((e) => toast(e.message)));
-    $("navCreate").addEventListener("click", openEditor);
+    $("navCreate").addEventListener("click", () => openEditor());
     $("navLibrary").addEventListener("click", () => showPage("library"));
     $("navConvert").addEventListener("click", (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      showPage("convert");
+      openEditor("convert", "link");
     });
     $("converterBack").addEventListener("click", (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       openEditor();
+    });
+    $("standaloneConverter").addEventListener("toggle", () => {
+      if ($("standaloneConverter").open) void openConverter();
     });
     $("saveCancel").addEventListener("click", () => currentDownload?.controller.abort());
     $("saveConfirm").addEventListener("click", confirmNativeDownload);
@@ -1852,6 +2074,7 @@
   }
 
   async function openConverter() {
+    if (!$("standaloneConverter").open) return;
     if (!studioUnlocked) {
       $("converterState").textContent = "Unlock your studio to open ClipConvert.";
       $("authModal").classList.remove("hidden");
@@ -1880,9 +2103,14 @@
   }
 
   function showPage(page, shouldScroll = true, updateAddress = true) {
+    const previousPage = currentPage;
     currentPage = page;
     const createPage = page === "create";
     const convertPage = page === "convert";
+    const workspace = $("brandWorkspace");
+    const home = convertPage ? $("converterPipelineMount") : $("brandWorkspaceHome");
+    if (workspace.parentElement !== home) home.appendChild(workspace);
+    if (convertPage && (previousPage !== "convert" || !workspace.dataset.source)) setBrandSourceMode("link");
     $("pageCreate").classList.toggle("hidden", !createPage);
     $("pageLibrary").classList.toggle("hidden", page !== "library");
     $("pageConvert").classList.toggle("hidden", !convertPage);
@@ -1897,7 +2125,7 @@
       const path = convertPage ? "/convert" : "/";
       if (window.location.pathname !== path) window.history.pushState({page}, "", path);
     }
-    if (!createPage) $("featuredVideo").pause();
+    if (page === "library") $("featuredVideo").pause();
     if (convertPage && studioUnlocked) void openConverter();
     if (shouldScroll) window.scrollTo({ top: 0, behavior: "smooth" });
   }
