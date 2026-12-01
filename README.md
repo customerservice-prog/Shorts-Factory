@@ -15,12 +15,14 @@
 - Optional custom logo upload or text watermark
 - In-app progress, clip preview, individual downloads and a ZIP batch export
 - Private access key, automatic cleanup, and persistent job history (with a volume)
+- A dedicated ClipConvert page at `/convert`, with the converter engine running inside the same service at `/clipconvert/`
+- Confirmed-save cleanup: finished video files are removed only after the browser saves them successfully, or the user explicitly confirms a native download
 
 **Not included:** automatic posting, social account connections, copyright detection/clearance, ad monetization approval or guaranteed viral highlights. Clip ranking uses local transcription and transparent heuristics, not proprietary engagement-prediction data.
 
 ## Run locally
 
-Requires Python 3.11+, FFmpeg with libass and drawtext support, and enough CPU/RAM to render video.
+Requires Python 3.11+, Node 22+, FFmpeg with libass and drawtext support, and enough CPU/RAM to render video. The Docker image includes Node and FFmpeg.
 
 1. Clone the repository and install the dependencies:
    
@@ -59,7 +61,9 @@ IMPORTANT: Railway and storage can incur hosting costs. No paid AI API is needed
 - Full-length uploads use separate requests for each part. Railway can close an individual upload request after five minutes.
 - Opening the studio with the access key authorizes media playback and downloads. Playback and large MP4 downloads can use HTTP byte ranges.
 - Processing jobs are local; active jobs interrupted by an app restart cannot be resumed.
-- Files are processed from **direct uploads only**. The app has no URL downloader.
+- The editing tools process direct uploads. ClipConvert separately accepts supported public YouTube and Facebook video links, using the same login and Railway service.
+- Studio media stays available until a confirmed save. A prepared download receipt identifies the exact output files and versions in that download. Full downloads and sequential byte ranges must complete before confirmation is accepted. Saving one clip removes that clip and its cached thumbnail/ZIP; the other exports and project history remain. ZIP receipts remove only the included files, preserving any newer exports created afterward.
+- ClipConvert media and SQLite state use `DATA_DIR/clipconvert`, separate from studio projects, original logos, and model caches. Converter-specific settings use the `CLIPCONVERT_` prefix. Set `CLIPCONVERT_PREFER_IPV6=1` only when outbound IPv6 is enabled for this service.
 
 ## Copyright and monetization
 

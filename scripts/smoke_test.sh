@@ -467,4 +467,65 @@ with Image.open(sys.argv[1]) as before, Image.open(sys.argv[2]) as after:
     assert red[0]>red[2]+70,(red,corrected)
     assert corrected[2]>corrected[0],(red,corrected)
 PY
+# The mounted converter uses the studio login; a saved export is removed only
+# after acknowledgement. Run this after all reframe/source checks above.
+python - "$URL" "$TOKEN" "$id" <<'PY'
+import http.cookiejar
+import io
+import json
+import sys
+import urllib.error
+import urllib.request
+import zipfile
+
+base, password, job_id = sys.argv[1:]
+browser = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+def request(path, method="GET", payload=None, key=False, status=200):
+    headers = {"X-Access-Key": password} if key else {}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        response = browser.open(req, timeout=45)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        body = response.read()
+        assert response.status == status, (path, response.status, body[:300])
+        return body
+
+assert b'id="converterFrame"' in request("/convert")
+request("/clipconvert/api/health", status=401)
+request("/api/media-session", method="POST", key=True, status=204)
+health = json.loads(request("/clipconvert/api/health"))
+assert health["status"] == "ok", health
+assert "confirmed_download_cleanup" in health["features"], health
+assert b'data-base-path="/clipconvert"' in request("/clipconvert/")
+
+job_path = f"/api/jobs/{job_id}"
+before = json.loads(request(job_path, key=True))
+assert before["available_exports"] == 2, before
+receipt = json.loads(request(job_path + "/downloads", method="POST",
+                             payload={"filename": "clip_01.mp4"}, status=201))
+request(receipt["confirm_url"], method="POST", payload={}, status=409)
+saved_bytes = request(receipt["download_url"])
+assert len(saved_bytes) == receipt["bytes"]
+assert json.loads(request(job_path, key=True))["available_exports"] == 2
+saved = json.loads(request(receipt["confirm_url"], method="POST", payload={}))
+assert saved["saved_files"] == ["clip_01.mp4"], saved
+assert saved["job"]["available_exports"] == 1, saved
+assert saved["job"]["status"] == "completed", saved
+request(job_path + "/files/clip_01.mp4", status=404)
+assert request(job_path + "/files/clip_01_focus_left_01.mp4")
+assert json.loads(request(receipt["confirm_url"], method="POST", payload={}))[
+    "already_confirmed"] is True
+with zipfile.ZipFile(io.BytesIO(request(job_path + "/files/shorts_factory_export.zip"))) as archive:
+    assert "clip_01.mp4" not in archive.namelist()
+    assert "clip_01_focus_left_01.mp4" in archive.namelist()
+print("Mounted ClipConvert authentication and confirmed-save cleanup passed.")
+PY
 echo "Shorts Factory container smoke test passed."

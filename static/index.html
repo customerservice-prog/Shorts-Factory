@@ -7,7 +7,7 @@
   <title>Shorts Factory — AI Clip Studio</title>
   <meta name="description" content="Turn long videos into captioned, branded, vertical Shorts with a private editing studio.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=15">
+  <link rel="stylesheet" href="/style.css?v=17">
 </head>
 <body>
   <div class="app-shell">
@@ -20,6 +20,7 @@
       <nav class="nav-links" aria-label="Main navigation">
         <button class="nav-link active" type="button" id="navCreate"><span class="nav-emoji">✦</span> New project</button>
         <button class="nav-link" type="button" id="navLibrary"><span class="nav-emoji">▦</span> My exports <span id="navCount">0</span></button>
+        <a class="nav-link" id="navConvert" href="/convert" title="ClipConvert" aria-label="ClipConvert"><span class="nav-emoji" aria-hidden="true">⇄</span> ClipConvert</a>
       </nav>
       <div class="sidebar-bottom">
         <div class="sidebar-guide">
@@ -362,11 +363,24 @@
       </div>
 
       <div class="page-content hidden" id="pageLibrary"><div class="eyebrow">EXPORT LIBRARY</div><h1 class="library-heading">Your clips. <span>All together.</span></h1><p class="library-intro">Review jobs, play finished clips, and download your exports.</p><div id="libraryList" class="history-list library-list"></div></div>
+      <div class="page-content converter-page hidden" id="pageConvert">
+        <div class="converter-heading"><div><div class="eyebrow">CLIPCONVERT</div><h1>Convert. <span>Save. Create.</span></h1><p>Turn a YouTube or Facebook video into an MP4 or MP3, then save it to your computer.</p></div><a class="converter-back" id="converterBack" href="/">Back to your studio ↗</a></div>
+        <div class="converter-state" id="converterState" role="status">Unlock your studio to open ClipConvert.</div>
+        <iframe id="converterFrame" class="converter-frame hidden" title="ClipConvert video conversion" allow="clipboard-read; clipboard-write" referrerpolicy="same-origin"></iframe>
+      </div>
       <footer class="footer">SHORTS FACTORY <span>✦</span> CREATE MORE. SCROLL LESS. <small>© 2026 Shorts Factory</small></footer>
     </main>
   </div>
   <div class="modal-backdrop hidden" id="authModal"><form class="auth-modal" id="authForm"><div class="auth-icon">▶</div><h2>Welcome to your studio</h2><p>Enter the private password configured for your Shorts Factory server.</p><label for="accessPassword">Access password</label><input type="password" id="accessPassword" autocomplete="current-password" placeholder="Your studio password" required><button type="submit" class="generate-button">Unlock studio <span>↗</span></button><span class="auth-error" id="authError"></span></form></div>
+  <section class="save-panel hidden" id="savePanel" aria-labelledby="saveHeading">
+    <button class="save-close" id="saveClose" type="button" aria-label="Close download status">×</button>
+    <div class="eyebrow">SAVE TO YOUR COMPUTER</div><h2 id="saveHeading">Preparing your file</h2>
+    <p class="save-filename" id="saveFilename"></p><p class="save-message" id="saveMessage" role="status" aria-live="polite"></p>
+    <progress id="saveProgress" max="100" value="0" aria-label="Download progress"></progress>
+    <div class="save-actions"><button id="saveCancel" type="button">Cancel save</button><button id="saveRetry" type="button" hidden>Try again</button><a id="saveNativeAgain" href="#" download hidden>Download again</a><button class="save-confirm" id="saveConfirm" type="button" hidden>I saved this file</button></div>
+  </section>
   <div class="toast hidden" id="toast" role="status"></div>
-  <script src="/app.js?v=16" defer></script>
+  <script src="/safe-download.js?v=1" defer></script>
+  <script src="/app.js?v=17" defer></script>
 </body>
 </html>

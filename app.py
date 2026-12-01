@@ -21,6 +21,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
@@ -33,6 +34,8 @@ from overlay_cleanup import normalize_masks, suggest_text_masks
 from cleanup_preview import preview_frame
 from pipeline import transcribe
 import video_uploads
+from export_downloads import ExportDownloads
+from clipconvert_integration import NamespacedConverter
 
 BASE = Path(os.getenv("DATA_DIR", "./data")).resolve()
 BASE.mkdir(parents=True, exist_ok=True)
@@ -58,12 +61,17 @@ LOGGER = logging.getLogger("uvicorn.error")
 async def lifespan(_app):
     await asyncio.to_thread(cleanup_stored_sources)
     sweeper = asyncio.create_task(video_uploads.expire_idle_uploads())
+    download_sweeper = asyncio.create_task(expire_download_receipts())
     try:
-        yield
+        async with converter.lifespan():
+            yield
     finally:
         sweeper.cancel()
+        download_sweeper.cancel()
         with suppress(asyncio.CancelledError):
             await sweeper
+        with suppress(asyncio.CancelledError):
+            await download_sweeper
 
 
 app = FastAPI(title="Shorts Factory", docs_url=None, redoc_url=None, openapi_url=None,
@@ -83,7 +91,18 @@ def open_media_session(request: Request, x_access_key: str | None = Header(defau
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
     response.set_cookie(MEDIA_COOKIE, MEDIA_TOKEN, httponly=True, secure=request.url.scheme == "https",
                         samesite="strict", path="/api/jobs/")
+    response.set_cookie(MEDIA_COOKIE, MEDIA_TOKEN, httponly=True, secure=request.url.scheme == "https",
+                        samesite="strict", path="/clipconvert")
     return response
+
+
+def protect_media(request: Request, x_access_key: str | None = None):
+    if HOSTED and not PASSWORD:
+        protect(None)
+    cookie = request.cookies.get(MEDIA_COOKIE, "")
+    if cookie and hmac.compare_digest(cookie.encode(), MEDIA_TOKEN.encode()):
+        return
+    protect(x_access_key if x_access_key is not None else request.headers.get("x-access-key"))
 
 
 @app.post("/api/video-uploads", status_code=201)
@@ -144,12 +163,35 @@ def update_job(job_id: str, **fields):
 
 
 def public_job(job: dict) -> dict:
-    public = {key: value for key, value in job.items() if key not in ("source", "logo")}
+    public = {key: value for key, value in job.items() if key not in ("source", "logo", "download_receipts")}
+    output = job_dir(job["id"]) / "outputs"
+    public["clips"] = [{**clip, "available": not clip.get("downloaded", False)
+                        and (output / clip.get("file", "")).is_file()}
+                       for clip in job.get("clips", [])]
+    public["available_exports"] = sum(clip["available"] for clip in public["clips"])
     source = job.get("source")
     public["source_available"] = bool(
         job.get("status") == "completed" and source and Path(source).is_file()
     )
     return public
+
+
+downloads = ExportDownloads(job_dir, read_job, save_job, LOCK)
+
+
+async def expire_download_receipts():
+    while True:
+        await asyncio.sleep(300)
+        def sweep():
+            with LOCK:
+                current = []
+                for folder in iter_job_folders():
+                    try:
+                        current.append(read_job(folder.name))
+                    except HTTPException:
+                        continue
+                downloads.cleanup(current)
+        await asyncio.to_thread(sweep)
 
 
 def iter_job_folders(newest_first: bool = False) -> list[Path]:
@@ -924,7 +966,7 @@ def _reframe_worker(job_id: str, source: Path, source_filename: str, focus: str,
             latest = read_job(job_id)
             old_clip = next(c for c in latest["clips"] if c["file"] == source_filename)
             variant = {key: deepcopy(value) for key, value in old_clip.items()
-                       if key not in ("file", "technical", "review")}
+                       if key not in ("file", "technical", "review", "downloaded", "saved_at", "available")}
             variant.update({"file": output_name, "technical": technical,
                             "layout": focus, "source_clip": source_filename,
                             "title": old_clip.get("title", "Highlight") + " · " + focus + " focus"})
@@ -1035,7 +1077,10 @@ def archive_on_demand(job: dict, output_dir: Path, filename: str):
     path = Path(temporary)
     try:
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as bundle:
+            available = []
             for clip in job.get("clips", []):
+                if clip.get("downloaded"):
+                    continue
                 name = clip.get("file", "")
                 if not re.fullmatch(r"clip_[0-9]{2}(?:_focus_(?:left|right|fill)_[0-9]{2})?\.mp4", name):
                     raise HTTPException(409, "An export has an invalid filename.")
@@ -1043,13 +1088,16 @@ def archive_on_demand(job: dict, output_dir: Path, filename: str):
                 if not video.is_file() or video.is_symlink():
                     raise HTTPException(409, "An exported clip is missing. Archive unavailable.")
                 bundle.write(video, arcname=name)
+                available.append(clip)
+            if not available:
+                raise HTTPException(409, "These exports have already been saved. No server videos remain.")
             bundle.writestr("clips.json", json.dumps({
                 "source": job.get("filename"),
                 "rights_selected": job.get("rights"),
                 "channel": job.get("channel_name"),
                 "brand_id": job.get("brand_id"),
                 "previous_brand_cover": job.get("cover_old_brand", "none"),
-                "clips": job.get("clips", []),
+                "clips": available,
                 "warnings": job.get("warnings", []),
                 "review": job.get("review"),
                 "note": "Export does not establish copyright clearance or monetization eligibility.",
@@ -1064,10 +1112,12 @@ def archive_on_demand(job: dict, output_dir: Path, filename: str):
 @app.get("/api/jobs/{job_id}/files/{filename}")
 @app.head("/api/jobs/{job_id}/files/{filename}")
 def get_output(job_id: str, filename: str, request: Request, inline: bool = False,
-               x_access_key: str | None = Header(default=None)):
-    media_access = request.cookies.get(MEDIA_COOKIE, "")
-    if not hmac.compare_digest(media_access.encode(), MEDIA_TOKEN.encode()):
-        protect(x_access_key)
+               receipt: str | None = None, x_access_key: str | None = Header(default=None)):
+    protect_media(request, x_access_key)
+    if receipt:
+        if inline:
+            raise HTTPException(400, "A saved-file receipt is only for a download.")
+        return downloads.resolve(job_id, filename, receipt)
     job = read_job(job_id)
     if job.get("status") != "completed":
         raise HTTPException(409, "Export is not ready")
@@ -1087,6 +1137,25 @@ def get_output(job_id: str, filename: str, request: Request, inline: bool = Fals
     return FileResponse(file_path, filename=download_name, headers={"Cache-Control": "private, no-store"},
                         content_disposition_type="inline" if inline and filename.endswith(".mp4") else "attachment",
                         media_type="application/zip" if filename.endswith(".zip") else "video/mp4")
+
+
+class ExportDownloadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=160)
+
+
+@app.post("/api/jobs/{job_id}/downloads", status_code=201)
+def prepare_export_download(job_id: str, payload: ExportDownloadRequest, request: Request,
+                            x_access_key: str | None = Header(default=None)):
+    protect_media(request, x_access_key)
+    return downloads.prepare(job_id, payload.filename)
+
+
+@app.post("/api/jobs/{job_id}/downloads/{token}/confirm")
+def confirm_export_download(job_id: str, token: str, request: Request,
+                            x_access_key: str | None = Header(default=None)):
+    protect_media(request, x_access_key)
+    result = downloads.confirm(job_id, token)
+    return {**result, "job": public_job(read_job(job_id))}
 
 
 @app.get("/api/jobs/{job_id}/thumbnails/{clip_filename}")
@@ -1128,8 +1197,20 @@ def delete_job(job_id: str, x_access_key: str | None = Header(default=None)):
         job = read_job(job_id)
         if job["status"] in ACTIVE_JOB_STATUSES or job.get("reframe", {}).get("status") in ACTIVE_JOB_STATUSES:
             raise HTTPException(409, "Cannot delete an active processing job")
+        if any(key[0] == job_id for key in downloads.active):
+            raise HTTPException(409, "Wait for this project's download to finish before deleting it.")
+        for receipt in job.get("download_receipts", {}).values():
+            if receipt.get("temporary"):
+                Path(receipt["temporary"]).unlink(missing_ok=True)
         shutil.rmtree(job_dir(job_id))
     return {"deleted": True}
 
 
+@app.get("/convert", include_in_schema=False)
+def converter_page():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+converter = NamespacedConverter(protect_media)
+app.mount("/clipconvert", converter, name="clipconvert")
 app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")
