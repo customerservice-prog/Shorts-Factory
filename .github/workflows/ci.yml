@@ -22,7 +22,7 @@ jobs:
         run: python -m pip install fastapi==0.118.0 uvicorn==0.37.0 python-multipart==0.0.20 "yt-dlp[default]==2026.11.23" httpx "Pillow>=11.0,<13.0"
       - name: Python syntax and logic tests
         run: |
-          python -m py_compile app.py pipeline.py branding.py review.py brand_only.py show_style.py overlay_cleanup.py cleanup_preview.py video_uploads.py export_downloads.py clipconvert_integration.py clipconvert_core/*.py
+          python -m py_compile app.py pipeline.py branding.py review.py brand_only.py show_style.py overlay_cleanup.py cleanup_preview.py video_uploads.py export_downloads.py clipconvert_integration.py link_pipeline.py clipconvert_core/*.py
           python -m unittest discover -s tests -v
       - name: Browser JavaScript syntax
         run: |
@@ -33,6 +33,7 @@ jobs:
         run: |
           node tests/ui_contract.cjs
           node tests/test_safe_download.cjs
+          node tests/test_link_pipeline_ui.cjs
       - name: Check Dockerfile build
         run: docker build -t shorts-factory-test .
       - name: Test full container upload and export

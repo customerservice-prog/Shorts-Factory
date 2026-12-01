@@ -97,6 +97,27 @@ class ConfirmedExportSaveTests(unittest.TestCase):
         self.assertEqual(self.confirm(receipt).status_code, 409)
         self.assertEqual(len(list(self.output.glob("*.mp4"))), 44)
 
+    def test_interrupted_legacy_zip_removes_temporary_archive_and_keeps_exports(self):
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        for fail_at in ("http.response.start", "http.response.body"):
+            with self.subTest(fail_at=fail_at):
+                response = studio.archive_on_demand(self.job, self.output, self.job["zip_file"])
+                temporary = Path(response.path)
+                self.assertTrue(temporary.is_file())
+
+                async def send(message):
+                    if message["type"] == fail_at:
+                        raise OSError("Browser disconnected")
+
+                with self.assertRaises(OSError):
+                    asyncio.run(response({"type": "http", "method": "GET", "headers": [],
+                                          "extensions": {}, "asgi": {"spec_version": "2.4"}}, receive, send))
+                self.assertFalse(temporary.exists(), "Interrupted ZIP transfers must release their temporary copy")
+                self.assertEqual(len(list(self.output.glob("*.mp4"))), 44)
+                self.assertEqual(studio.read_job(self.jid)["status"], "completed")
+
     def test_newer_generation_is_never_removed_by_older_receipt(self):
         receipt = self.prepare()
         self.client.get(receipt["download_url"], headers=self.headers)
