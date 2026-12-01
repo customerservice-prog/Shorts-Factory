@@ -56,6 +56,39 @@ class AutomaticLinkApiTests(unittest.TestCase):
         self.assertEqual(list(self.base.iterdir()), [])
         self.executor.submit.assert_not_called()
 
+    def test_missing_source_recovery_resets_review_captions_and_checkpoints_before_download(self):
+        job = self.submit(cleanup_authorized='true')
+        jid = job['id']
+        folder = studio.job_dir(jid)
+        workspace = folder / '.work'
+        workspace.mkdir()
+        for name in ('scan.json', 'speech.json', 'render.json'):
+            (workspace / name).write_text('{}')
+        (folder / 'captions.json').write_text('{"cues": []}')
+        (folder / 'show_captions.ass').write_text('old captions')
+        studio.update_job(jid, source=str(workspace / 'missing.mp4'), source_duration=10,
+                          cleanup_selection_reviewed=True, cleanup_regions=[{'x': 2, 'y': 3, 'w': 18, 'h': 12}],
+                          captions_edited=True, caption_cues=[{'start': 1, 'end': 3, 'text': 'Old words'}])
+
+        def download(_core, _url, directory, _progress, _check, _limit, **_kwargs):
+            current = studio.read_job(jid)
+            self.assertFalse(current['cleanup_selection_reviewed'])
+            self.assertEqual(current['cleanup_regions'], [])
+            self.assertNotIn('captions_edited', current)
+            self.assertFalse((folder / 'captions.json').exists())
+            self.assertFalse(any((workspace / name).exists() for name in ('scan.json', 'speech.json', 'render.json')))
+            path = directory / 'fresh.mp4'
+            path.write_bytes(b'fresh original')
+            return {'path': path, 'title': 'Fresh recording', 'duration': 4}
+
+        with patch.object(link_pipeline, 'download_source', download), \
+                patch.object(studio, 'probe_media', return_value={'duration': 4, 'video_duration': 4,
+                                                                 'has_audio': True}), \
+                patch.object(studio, 'process_brand_only') as process:
+            studio.process_brand_link(jid)
+        process.assert_called_once_with(jid)
+        self.assertEqual(studio.read_job(jid)['source_duration'], 4)
+
     def test_existing_settings_validation_and_keep_text_behavior_apply_to_links(self):
         for fields in ({"rights_acknowledged": "false"}, {"logo_size": "60"},
                        {"subtitle_style": "invented"}, {"auto_cleanup": "true"},

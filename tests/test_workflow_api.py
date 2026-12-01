@@ -223,6 +223,109 @@ class WorkflowApiTests(unittest.TestCase):
         self.assertNotIn('captions_edited', fresh)
         self.assertNotIn('source_duration', fresh)
 
+    def test_replacement_discards_reviewed_masks_and_requires_fresh_risky_cleanup_review(self):
+        jid = self.upload(auto_cleanup='true', cleanup_authorized='true')
+        self.review_ready(jid)
+        old_mask = {'x': 2, 'y': 3, 'w': 18, 'h': 12}
+        studio.update_job(jid, status='completed', cleanup_selection_reviewed=True,
+                          cleanup_regions=[old_mask], review_before_render=False)
+        response = self.client.post(f'/api/jobs/{jid}/retry', headers=self.headers,
+            files={'video': ('replacement.mp4', b'different recording', 'video/mp4')})
+        self.assertEqual(response.status_code, 202, response.text)
+        fresh = studio.read_job(response.json()['id'])
+        self.assertFalse(fresh['cleanup_selection_reviewed'])
+        self.assertEqual(fresh['cleanup_regions'], [])
+        scan = {'regions': [{'x': 0, 'y': 0, 'w': 35, 'h': 25}],
+                'analysis_complete': True, 'ocr_available': True}
+        with patch.object(studio, 'probe_media', return_value={'duration': 4, 'width': 320,
+                 'height': 180, 'has_audio': False}), \
+                patch.object(studio, 'suggest_text_masks', return_value=scan), \
+                patch.object(studio, 'brand_full_video') as encoder:
+            studio.process_brand_only(fresh['id'])
+        self.assertEqual(studio.read_job(fresh['id'])['status'], 'awaiting_review')
+        encoder.assert_not_called()
+
+    def test_retained_source_preserves_review_but_client_cannot_forge_it(self):
+        jid = self.upload(cleanup_authorized='true')
+        self.review_ready(jid)
+        old_mask = {'x': 2, 'y': 3, 'w': 18, 'h': 12}
+        studio.update_job(jid, status='completed', cleanup_selection_reviewed=True,
+                          cleanup_regions=[old_mask], review_before_render=False)
+        source = studio.durable_source(studio.read_job(jid))
+        response = self.client.post(f'/api/jobs/{jid}/retry', headers=self.headers)
+        self.assertEqual(response.status_code, 202, response.text)
+        fresh = studio.read_job(response.json()['id'])
+        self.assertTrue(fresh['cleanup_selection_reviewed'])
+        self.assertEqual(fresh['cleanup_regions'], [old_mask])
+        self.assertEqual(studio.durable_source(fresh).stat().st_ino, source.stat().st_ino)
+        studio.update_job(jid, cleanup_selection_reviewed=False)
+        response = self.client.post(f'/api/jobs/{jid}/retry', headers=self.headers,
+                                    data={'cleanup_selection_reviewed': 'true'})
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertFalse(studio.read_job(response.json()['id'])['cleanup_selection_reviewed'])
+
+    def test_saved_link_regeneration_does_not_reuse_old_captions_or_masks(self):
+        jid = self.upload(subtitle_mode='auto', cleanup_authorized='true')
+        self.review_ready(jid)
+        source = studio.durable_source(studio.read_job(jid))
+        source.unlink()
+        cues = [{'start': 1, 'end': 3, 'text': 'Old recording words'}]
+        studio.update_job(jid, status='completed', source=None, source_type='link',
+                          source_url='https://youtu.be/dQw4w9WgXcQ', cleanup_selection_reviewed=True,
+                          cleanup_regions=[{'x': 2, 'y': 3, 'w': 18, 'h': 12}],
+                          caption_cues=cues, captions_edited=True)
+        workflow.atomic_json(studio.job_dir(jid) / 'captions.json', {'cues': cues, 'language': 'es'})
+        response = self.client.post(f'/api/jobs/{jid}/retry', headers=self.headers)
+        self.assertEqual(response.status_code, 202, response.text)
+        fresh = studio.read_job(response.json()['id'])
+        self.assertFalse(fresh['cleanup_selection_reviewed'])
+        self.assertEqual(fresh['cleanup_regions'], [])
+        self.assertNotIn('captions_edited', fresh)
+        self.assertNotIn('caption_cues', fresh)
+        self.assertFalse((studio.job_dir(fresh['id']) / 'captions.json').exists())
+
+    def test_retry_mask_changes_require_review_but_explicit_render_can_approve_them(self):
+        jid = self.upload(cleanup_authorized='true', review_before_render='false')
+        self.review_ready(jid)
+        studio.update_job(jid, status='completed', cleanup_selection_reviewed=True,
+                          cleanup_regions=[{'x': 2, 'y': 3, 'w': 18, 'h': 12}])
+        masks = [{'x': 45, 'y': 40, 'w': 20, 'h': 20}]
+        response = self.client.post(f'/api/jobs/{jid}/retry', headers=self.headers,
+                                    data={'cleanup_regions': json.dumps(masks)})
+        self.assertEqual(response.status_code, 202, response.text)
+        fresh = studio.read_job(response.json()['id'])
+        self.assertFalse(fresh['cleanup_selection_reviewed'])
+        self.assertTrue(fresh['review_before_render'])
+        response = self.client.post(f'/api/jobs/{jid}/render', headers=self.headers,
+                                    data={'cleanup_regions': json.dumps(masks)})
+        self.assertEqual(response.status_code, 202, response.text)
+        rendered = studio.read_job(response.json()['id'])
+        self.assertTrue(rendered['cleanup_selection_reviewed'])
+        self.assertFalse(rendered['review_before_render'])
+
+    def test_explicit_replacement_cues_use_new_duration_and_pause_for_correction(self):
+        jid = self.upload(subtitle_mode='auto', review_before_render='false')
+        self.review_ready(jid)
+        studio.update_job(jid, status='completed')
+        cues = [{'start': 12, 'end': 15, 'text': 'Replacement timing'}]
+        response = self.client.post(f'/api/jobs/{jid}/render', headers=self.headers,
+            data={'caption_cues': json.dumps(cues), 'cleanup_regions': '[]'},
+            files={'video': ('replacement.mp4', b'different recording', 'video/mp4')})
+        self.assertEqual(response.status_code, 202, response.text)
+        fresh = studio.read_job(response.json()['id'])
+        self.assertTrue(fresh['review_before_render'])
+        self.assertFalse(fresh['cleanup_selection_reviewed'])
+        with patch.object(studio, 'probe_media', return_value={'duration': 5, 'width': 320,
+                 'height': 180, 'has_audio': True}), \
+                patch.object(studio, 'brand_full_video') as encoder:
+            studio.process_brand_only(fresh['id'])
+        paused = studio.read_job(fresh['id'])
+        self.assertEqual(paused['status'], 'awaiting_review')
+        self.assertEqual(paused['source_duration'], 5)
+        self.assertTrue(studio.durable_source(paused).exists())
+        self.assertEqual(self.client.get(f'/api/jobs/{fresh["id"]}/captions', headers=self.headers).json()['cues'], cues)
+        encoder.assert_not_called()
+
     def test_cancel_review_removes_private_source_but_not_other_jobs(self):
         jid = self.upload()
         other = self.upload()
@@ -305,6 +408,8 @@ class WorkflowApiTests(unittest.TestCase):
         captions = self.root / 'captions.ass'
         captions.write_text('newly recovered timed captions')
         self.assertNotEqual(baseline, workflow.render_signature(signature, [], [self.logo, captions]))
+        with patch('cleanup_render.CLEANUP_RENDER_REVISION', 'next-repair-algorithm'):
+            self.assertNotEqual(baseline, workflow.render_signature(signature, [], [self.logo, None]))
 
 
 if __name__ == '__main__':

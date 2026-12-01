@@ -145,6 +145,7 @@ def _review_times(duration, masks, scan, maximum=12):
 
 
 def review_rendered_video(source, output, *, duration, cleanup_regions, source_scan=None,
+                          cleanup_selection_reviewed=False,
                           crop_top=0, crop_bottom=0, logo_path=None,
                           logo_position="top_right", logo_size=30, captions_added=False,
                           follow_banner=False, progress=None, check_cancelled=None,
@@ -154,6 +155,12 @@ def review_rendered_video(source, output, *, duration, cleanup_regions, source_s
     ``passed`` means the sampled checks found no exception. ``visual_certified``
     always remains false. Preview values are filenames, for an authenticated
     application route to serve; no filesystem paths are exposed to clients.
+
+    ``cleanup_selection_reviewed`` resolves the original source candidates and
+    repair-limit decisions only, including an intentionally empty selection.
+    It never disables inspection of the rendered output. The caller may set it
+    only for the immutable source whose selection was reviewed; replacing that
+    source or downloading it again must invalidate the reviewed selection.
     """
     masks = normalize_masks(cleanup_regions)
     duration = float(duration)
@@ -182,12 +189,17 @@ def review_rendered_video(source, output, *, duration, cleanup_regions, source_s
         add("analysis_unavailable", "Some requested logo or text analysis could not run. Review the output before saving.")
     if source_scan.get("scan_budget_exhausted") or source_scan.get("analysis_complete") is False:
         add("analysis_incomplete", "The source scan did not inspect every planned sample. Short-lived graphics may remain.")
-    if source_scan.get("unapplied_region_count", 0):
-        add("repair_limit", "Some detected regions exceeded the safe repair limits and were left for review.")
-    for candidate in source_scan.get("review_candidates", [])[:6]:
-        add("uncertain_source_graphic", "A possible old graphic needs a visual check at this point.",
-            max(0, min(duration, candidate.get("start", 0))), candidate,
-            end=max(0, min(duration, candidate.get("end", duration))))
+    # A person has already accepted, adjusted or rejected these source-plan
+    # candidates. Repeating their provenance as new output findings would force
+    # the same review after every render. Keep the candidates for sampling and
+    # keep all independent remnant, damage and incomplete-review checks below.
+    if not cleanup_selection_reviewed:
+        if source_scan.get("unapplied_region_count", 0):
+            add("repair_limit", "Some detected regions exceeded the safe repair limits and were left for review.")
+        for candidate in source_scan.get("review_candidates", [])[:6]:
+            add("uncertain_source_graphic", "A possible old graphic needs a visual check at this point.",
+                max(0, min(duration, candidate.get("start", 0))), candidate,
+                end=max(0, min(duration, candidate.get("end", duration))))
 
     protect = []
     if logo_path:

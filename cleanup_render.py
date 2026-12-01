@@ -1,6 +1,8 @@
 """Bounded CPU repair of old graphics before any new branding is composited.
 
-Deep cleanup repairs a small contextual patch with FFmpeg's bitmap remover.
+Deep cleanup repairs a small contextual patch with FFmpeg's bitmap remover,
+then continues compatible edges across the selected area. Ambiguous context
+keeps the bitmap estimate; missing original pixels cannot be recovered exactly.
 Only that repaired region is composited back; the surrounding video is never
 downscaled. This avoids both a second full-size video file and unbounded bitmap
 kernel costs on hour-long, high-resolution footage.
@@ -14,6 +16,47 @@ from overlay_cleanup import delogo_filters, mask_enable, merge_cleanup_regions, 
 
 
 CLEANUP_MODES = ("deep", "standard")
+CLEANUP_RENDER_REVISION = 3
+_DIRECTIONAL_KERNEL = 32
+_BITMAP_KERNEL = 48
+
+
+def _directional_filter(left, top, right, bottom, width, height, region):
+    """Continue matching opposite edges, retaining bitmap repair elsewhere.
+
+    Work only on the bounded patch, in 4:4:4 so the colour probes use identical
+    coordinates in every plane. Compare all three channels to avoid choosing
+    the wrong direction at a chroma-only edge. The same decision is made for
+    each output plane. Sampling two pixels beyond the bitmap also avoids its
+    antialiasing edge. When neither opposite pair is clean, do no extra work.
+    """
+    lx, ty, rx, by = left - 2, top - 2, right + 2, bottom + 2
+    vertical = ty >= 0 and by < height
+    horizontal = lx >= 0 and rx < width
+    if not (vertical or horizontal):
+        return ""
+    difference_v = "+".join(f"abs({plane}(X,{ty})-{plane}(X,{by}))"
+                            for plane in ("lum", "cb", "cr"))
+    difference_h = "+".join(f"abs({plane}({lx},Y)-{plane}({rx},Y))"
+                            for plane in ("lum", "cb", "cr"))
+    fill_v = f"(p(X,{ty})*({by}-Y)+p(X,{by})*(Y-{ty}))/{by-ty}"
+    fill_h = f"(p({lx},Y)*({rx}-X)+p({rx},Y)*(X-{lx}))/{rx-lx}"
+    # A 40/765 combined colour difference allows gentle gradients while
+    # rejecting strong conflicting boundaries and leaving the bitmap fallback.
+    if vertical and horizontal:
+        body = (f"st(0,{difference_v});st(1,{difference_h});"
+                f"if(lte(min(ld(0),ld(1)),40),"
+                f"if(lte(ld(0),ld(1)),{fill_v},{fill_h}),p(X,Y))")
+    else:
+        difference, fill = (difference_v, fill_v) if vertical else (difference_h, fill_h)
+        body = f"if(lte({difference},40),{fill},p(X,Y))"
+    expression = (f"if(between(X,{left},{right})*between(Y,{top},{bottom}),"
+                  f"{body},p(X,Y))")
+    planes = ":".join(f"{name}='{expression}'" for name in ("lum", "cb", "cr"))
+    # Returning to the source chroma format before overlay leaves every pixel
+    # outside the selected patch on the untouched full-resolution base stream.
+    return (f",scale=iw:ih:flags=neighbor,format=yuv444p,geq={planes}:interpolation=nearest"
+            + mask_enable(region) + ",scale=iw:ih:flags=neighbor,format=yuv420p")
 
 
 def validate_cleanup_mode(mode):
@@ -34,6 +77,16 @@ def _even_bounds(region, width, height):
     if right - left < 4 or bottom - top < 4:
         raise ValueError("Cleanup area is too small for this video.")
     return left, top, right - left, bottom - top
+
+
+def _patch_geometry(cw, ch, x, y, w, h, kernel):
+    factor = min(1.0, kernel / min(w, h), 320 / max(w, h))
+    pw = max(4, int(cw * factor) // 2 * 2)
+    ph = max(4, int(ch * factor) // 2 * 2)
+    left, top = math.floor(x * pw / cw), math.floor(y * ph / ch)
+    right = min(pw - 1, math.ceil((x + w) * pw / cw) - 1)
+    bottom = min(ph - 1, math.ceil((y + h) * ph / ch) - 1)
+    return pw, ph, left, top, right, bottom
 
 
 def cleanup_filter_graph(regions, width, height, directory, *, mode="deep",
@@ -71,16 +124,24 @@ def cleanup_filter_graph(regions, width, height, directory, *, mode="deep",
         cb = min(height - height % 2, math.ceil((y + h + margin) / 2) * 2)
         cw, ch = cr - cx, cb - cy
         # Bound the erased kernel, not the resolution of the finished video.
-        factor = min(1.0, 48 / min(w, h), 320 / max(w, h))
-        pw = max(4, int(cw * factor) // 2 * 2)
-        ph = max(4, int(ch * factor) // 2 * 2)
+        # Edge continuation needs fewer samples than an isotropic bitmap
+        # estimate. Bound its extra per-pixel work without slowing hour-long
+        # exports. Corners with no opposite clean edges retain the old kernel.
+        opposite_edges = ((x > 0 and x + w < width - width % 2)
+                          or (y > 0 and y + h < height - height % 2))
+        kernel = _DIRECTIONAL_KERNEL if opposite_edges else _BITMAP_KERNEL
+        pw, ph, mask_left, mask_top, mask_right, mask_bottom = _patch_geometry(
+            cw, ch, x-cx, y-cy, w, h, kernel)
+        directional = _directional_filter(mask_left, mask_top, mask_right,
+                                          mask_bottom, pw, ph, region)
+        if not directional and kernel != _BITMAP_KERNEL:
+            # Very high resolutions may compress the clean context to fewer
+            # than two pixels. Keep the prior bitmap resolution in that case.
+            pw, ph, mask_left, mask_top, mask_right, mask_bottom = _patch_geometry(
+                cw, ch, x-cx, y-cy, w, h, _BITMAP_KERNEL)
         touches_edge = x == 0 or y == 0 or x + w >= width - width % 2 or y + h >= height - height % 2
         border = 8 if touches_edge else 0
         bitmap = Image.new("L", (pw + 2 * border, ph + 2 * border), 0)
-        mask_left = math.floor((x - cx) * pw / cw)
-        mask_top = math.floor((y - cy) * ph / ch)
-        mask_right = min(pw - 1, math.ceil((x - cx + w) * pw / cw) - 1)
-        mask_bottom = min(ph - 1, math.ceil((y - cy + h) * ph / ch) - 1)
         ImageDraw.Draw(bitmap).rectangle((
             mask_left + border, mask_top + border,
             mask_right + border, mask_bottom + border), fill=255)
@@ -108,11 +169,11 @@ def cleanup_filter_graph(regions, width, height, directory, *, mode="deep",
                 f"scale={pw+2*border}:{ph+2*border}:flags=bilinear[{label}_border]",
                 f"[{label}_border][{label}_small]overlay={border}:{border}:shortest=1:format=auto,"
                 f"format=yuv420p,removelogo=filename={mask_path}" + mask_enable(region) + ","
-                f"crop={pw}:{ph}:{border}:{border},"
+                f"crop={pw}:{ph}:{border}:{border}" + directional + ","
                 f"scale={cw}:{ch}:flags=bicubic,crop={w}:{h}:{x-cx}:{y-cy}[{label}_patch]",
             ])
         else:
-            graph.append(prepare + f",removelogo=filename={mask_path}" + mask_enable(region) + ","
+            graph.append(prepare + f",removelogo=filename={mask_path}" + mask_enable(region) + directional + ","
                          f"scale={cw}:{ch}:flags=bicubic,crop={w}:{h}:{x-cx}:{y-cy}[{label}_patch]")
         graph.append(f"[{label}_base][{label}_patch]overlay={x}:{y}:shortest=1:format=auto"
                      + mask_enable(region) + f"[{final}]")

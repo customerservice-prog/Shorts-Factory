@@ -501,6 +501,19 @@ def process_brand_link(job_id: str):
         update_job(job_id, pipeline_workspace=str(workspace), resume_supported=True)
         path = durable_source(job)
         if path is None:
+            if (job.get("source") or job.get("source_duration") or
+                    job.get("source_original_duration") or job.get("cleanup_selection_reviewed")):
+                # A fresh download is not the immutable source whose edits
+                # were reviewed earlier, even if the provider URL is the same.
+                with LOCK:
+                    current = workflow.reset_source_edits(read_job(job_id))
+                    current["source"] = None
+                    save_job(current)
+                    job = current
+                for name in ("scan.json", "speech.json", "render.json"):
+                    (workspace / name).unlink(missing_ok=True)
+                for name in ("captions.json", "show_captions.ass"):
+                    (job_dir(job_id) / name).unlink(missing_ok=True)
             update_job(job_id, status="downloading", stage="converting", progress=2,
                        note="Checking your video link…", error_code=None, retryable=True)
 
@@ -646,7 +659,7 @@ def process_brand_only(job_id: str):
                             auto_scan["existing_logo_protected"] = False
                     else:
                         approved_masks = combined
-                if auto_scan.get("review_candidates"):
+                if auto_scan.get("review_candidates") and not job.get("cleanup_selection_reviewed"):
                     processing_warnings.append(
                         "Some graphics could not be distinguished reliably from the scene. Check the final video and mark any remaining areas for cleanup.")
                 if auto_scan.get("possible_existing_bajo_logo") and not job.get("logo_already_embedded"):
@@ -655,7 +668,8 @@ def process_brand_only(job_id: str):
                 if auto_scan.get("cleanup_difficulty") == "heavy":
                     processing_warnings.append(
                         "This source has extensive on-screen text; automatic cleanup may visibly smear the picture.")
-                if not approved_masks and auto_scan.get("suspected_prior_branding"):
+                if (not approved_masks and auto_scan.get("suspected_prior_branding")
+                        and not job.get("cleanup_selection_reviewed")):
                     processing_warnings.append(
                         "Old branding may still be visible. No reliable cleanup area was found; mark the remaining graphic manually.")
                 report(source_scan=auto_scan,
@@ -669,6 +683,18 @@ def process_brand_only(job_id: str):
                     "Automatic overlay analysis failed. Unwanted logos may remain; inspect before publishing.")
                 report(source_scan={"error":"scan_unavailable"},
                            cleanup_regions_applied=approved_masks, cleanup_mode=cleanup_mode)
+        if job.get("captions_edited"):
+            try:
+                job["caption_cues"] = workflow.normalize_cues(job.get("caption_cues", []), before["duration"])
+            except ValueError as exc:
+                # Keep the replacement and its proposed text available for
+                # correction, rather than encoding cues beyond its ending.
+                workflow.atomic_json(folder / "captions.json", {
+                    "cues": job.get("caption_cues", []), "language": job.get("caption_language", "")})
+                report(status="awaiting_review", stage="awaiting_review", progress=24,
+                       source_duration=before["duration"], source_width=before["width"], source_height=before["height"],
+                       note="Review caption timing for this video: " + str(exc))
+                return
         captions_path = None
         follow_banner = None
         language = ""
@@ -783,6 +809,7 @@ def process_brand_only(job_id: str):
         try:
             quality = review_rendered_video(source, target, duration=before["duration"],
                 cleanup_regions=approved_masks, source_scan=auto_scan,
+                cleanup_selection_reviewed=bool(job.get("cleanup_selection_reviewed")),
                 crop_top=job["crop_top"], crop_bottom=job["crop_bottom"],
                 logo_path=job.get("logo"), logo_position=job["logo_position"],
                 logo_size=job.get("logo_size", 30), captions_added=technical["captions_added"],
