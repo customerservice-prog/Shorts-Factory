@@ -8,7 +8,7 @@ WORKDIR /app
 COPY --from=javascript /usr/local/bin/node /usr/local/bin/node
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py pipeline.py branding.py review.py brand_only.py show_style.py overlay_cleanup.py cleanup_detection.py cleanup_render.py cleanup_preservation.py cleanup_preview.py video_uploads.py export_downloads.py clipconvert_integration.py link_pipeline.py /app/
+COPY app.py pipeline.py branding.py review.py brand_only.py show_style.py overlay_cleanup.py cleanup_detection.py cleanup_render.py cleanup_preservation.py cleanup_preview.py quality_review.py video_uploads.py export_downloads.py clipconvert_integration.py link_pipeline.py processing_capacity.py workflow_support.py workflow_routes.py /app/
 COPY clipconvert_core /app/clipconvert_core
 COPY static /app/static
 COPY entrypoint.sh /app/entrypoint.sh

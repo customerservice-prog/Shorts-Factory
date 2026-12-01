@@ -54,7 +54,7 @@ def probe_video(path: Path):
     return duration, any(s.get("codec_type") == "audio" for s in streams)
 
 
-def transcribe(path: Path, *, duration=None, progress=None, check_cancelled=None):
+def transcribe(path: Path, *, duration=None, progress=None, check_cancelled=None, vocabulary=""):
     """Recognize long recordings in bounded audio chunks with source timestamps.
 
     A small overlap provides speech context at chunk boundaries. A word belongs
@@ -93,6 +93,7 @@ def transcribe(path: Path, *, duration=None, progress=None, check_cancelled=None
         segments, info = _MODEL.transcribe(
             str(audio), beam_size=2, vad_filter=True, word_timestamps=True,
             condition_on_previous_text=False,
+            initial_prompt=str(vocabulary or "")[:1500] or None,
         )
         language = language or getattr(info, "language", "")
         for segment in segments:

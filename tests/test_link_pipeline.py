@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -14,6 +15,10 @@ import link_pipeline
 
 class AutomaticLinkApiTests(unittest.TestCase):
     def setUp(self):
+        # These tests invoke workers directly without entering ASGI lifespan.
+        shutdown = patch.object(studio, "SHUTTING_DOWN", threading.Event())
+        shutdown.start()
+        self.addCleanup(shutdown.stop)
         self.temp = tempfile.TemporaryDirectory(dir="/workspace" if Path("/workspace").is_dir() else None)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -57,10 +62,11 @@ class AutomaticLinkApiTests(unittest.TestCase):
                        {"cleanup_mode": "unrecognized"}):
             response = self.client.post("/api/brand-links", data={**self.data, **fields}, headers=self.headers)
             self.assertEqual(response.status_code, 400, response.text)
-        job = self.submit(subtitle_mode="auto", follow_banner="true", auto_cleanup="true", keep_existing_text="true")
+        job = self.submit(subtitle_mode="auto", follow_banner="true", auto_cleanup="true", keep_existing_text="true", cleanup_authorized="true")
         self.assertEqual(job["subtitle_mode"], "none")
-        self.assertFalse(job["auto_cleanup"])
-        self.assertFalse(job["follow_banner"])
+        self.assertTrue(job["auto_cleanup"])
+        self.assertTrue(job["follow_banner"])
+        self.assertTrue(job["preserve_existing_subtitles"])
         self.assertEqual(job["mode"], "brand_only")
         self.assertEqual(job["source_type"], "link")
         self.assertNotIn("source", job)
@@ -116,7 +122,7 @@ class AutomaticLinkApiTests(unittest.TestCase):
         self.assertEqual({job["source_provider"] for job in jobs}, {"youtube", "facebook"})
         self.assertEqual(self.executor.submit.call_count, 2)
         for call in self.executor.submit.call_args_list:
-            self.assertIs(call.args[0], studio.process_brand_link)
+            self.assertIs(call.args[0], studio.run_queued_job)
 
     def test_cancelled_queued_job_never_extracts_media(self):
         job = self.submit()
@@ -176,7 +182,7 @@ class AutomaticLinkApiTests(unittest.TestCase):
         outputs = studio.job_dir(job["id"]) / "outputs"
         outputs.mkdir()
         (outputs / "clip_01.mp4").write_bytes(b"partial export")
-        studio.update_job(job["id"], status="downloading", stage="converting", pipeline_workspace=str(workspace))
+        studio.update_job(job["id"], status="downloading", stage="converting", pipeline_workspace=str(workspace), resume_supported=False)
         studio.cleanup_stored_sources()
         result = studio.read_job(job["id"])
         self.assertEqual(result["status"], "interrupted")
@@ -262,11 +268,14 @@ class AutomaticLinkApiTests(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         render.assert_not_called()
 
-    def test_basic_upload_links_to_main_full_video_uploader_across_mount(self):
+    def test_convert_only_supports_long_uploads_and_keeps_branding_optional(self):
         response = self.client.get("/clipconvert/", headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn('href="../#brandQuick" target="_top"', response.text)
-        self.assertIn('For videos over 100 MB', response.text)
+        self.assertIn('data-format="mp3"', response.text)
+        self.assertIn('data-format="mp4"', response.text)
+        self.assertNotIn('For videos over 100 MB', response.text)
+        self.assertIn('Full recordings up to 3 hours', response.text)
+        self.assertIn('id="uploadSizeLimit"', response.text)
 
 
 if __name__ == "__main__":

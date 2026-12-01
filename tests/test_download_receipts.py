@@ -44,6 +44,119 @@ class ConfirmedExportSaveTests(unittest.TestCase):
     def confirm(self, receipt):
         return self.client.post(receipt["confirm_url"], json={}, headers=self.headers)
 
+    def retained_workspace(self):
+        folder = self.base / self.jid
+        work, review = folder / ".work", folder / "review"
+        work.mkdir()
+        review.mkdir()
+        source = work / "source.mp4"
+        source.write_bytes(b"original retained for restart and cleanup revisions")
+        (work / "captions.json").write_text('{"language":"es"}')
+        (review / "before.jpg").write_bytes(b"review frame")
+        self.job.update(source=str(source), pipeline_workspace=str(work))
+        studio.save_job(self.job)
+        return source, work, review
+
+    def test_final_confirmed_save_removes_recovery_source_and_review_frames(self):
+        source, work, review = self.retained_workspace()
+        receipt = self.prepare(self.job["zip_file"])
+        transfer = self.client.get(receipt["download_url"], headers=self.headers)
+        self.assertEqual(transfer.status_code, 200)
+        self.assertTrue(source.exists(), "a transfer alone cannot remove the retained original")
+        result = self.confirm(receipt)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertFalse(work.exists())
+        self.assertFalse(review.exists())
+        self.assertFalse(result.json()["job"]["source_available"])
+        self.assertIsNone(studio.read_job(self.jid)["pipeline_workspace"])
+
+    def test_partial_save_keeps_recovery_source_for_unsaved_siblings(self):
+        source, work, review = self.retained_workspace()
+        receipt = self.prepare("clip_01.mp4")
+        self.assertEqual(self.client.get(receipt["download_url"], headers=self.headers).status_code, 200)
+        result = self.confirm(receipt)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(source.is_file())
+        self.assertTrue(review.is_dir())
+        self.assertEqual(len(result.json()["remaining_files"]), 43)
+
+    def test_processing_again_cannot_confirm_and_remove_its_source(self):
+        source, work, review = self.retained_workspace()
+        receipt = self.prepare(self.job["zip_file"])
+        self.assertEqual(self.client.get(receipt["download_url"], headers=self.headers).status_code, 200)
+        studio.update_job(self.jid, status="rendering")
+        result = self.confirm(receipt)
+        self.assertEqual(result.status_code, 409)
+        self.assertTrue(source.exists())
+        self.assertEqual(len(list(self.output.glob("*.mp4"))), 44)
+
+    def test_workspace_cleanup_failure_can_be_retried_after_saved_outputs_are_removed(self):
+        source, work, review = self.retained_workspace()
+        receipt = self.prepare(self.job["zip_file"])
+        self.assertEqual(self.client.get(receipt["download_url"], headers=self.headers).status_code, 200)
+        with patch("export_downloads.shutil.rmtree", side_effect=OSError("temporary filesystem failure")):
+            first = self.confirm(receipt)
+        self.assertEqual(first.status_code, 503)
+        self.assertTrue(source.exists())
+        self.assertEqual(len(list(self.output.glob("*.mp4"))), 0)
+        second = self.confirm(receipt)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertFalse(work.exists())
+        self.assertFalse(review.exists())
+
+    def test_saved_source_cleanup_recovers_after_browser_reload_or_server_restart(self):
+        source, work, review = self.retained_workspace()
+        receipt = self.prepare(self.job["zip_file"])
+        self.assertEqual(self.client.get(receipt["download_url"], headers=self.headers).status_code, 200)
+        with patch("export_downloads.shutil.rmtree", side_effect=OSError("temporary filesystem failure")):
+            self.assertEqual(self.confirm(receipt).status_code, 503)
+        recovered = studio.read_job(self.jid)
+        self.assertTrue(recovered["source_cleanup_pending"])
+        self.assertTrue(source.exists())
+        self.assertFalse(list(self.output.glob("*.mp4")))
+        # A new download manager has no browser/process-memory receipt state.
+        from export_downloads import ExportDownloads
+        manager = ExportDownloads(studio.job_dir, studio.read_job, studio.save_job, studio.LOCK)
+        manager.cleanup([recovered])
+        self.assertFalse(work.exists())
+        self.assertFalse(review.exists())
+        final = studio.read_job(self.jid)
+        self.assertNotIn("source_cleanup_pending", final)
+        self.assertIsNone(final["source"])
+        self.assertTrue(final["download_receipts"][receipt["token"]]["confirmed"])
+
+    def test_confirmation_journal_recovers_process_failure_midway_through_deletion(self):
+        source, work, review = self.retained_workspace()
+        receipt = self.prepare(self.job["zip_file"])
+        self.assertEqual(self.client.get(receipt["download_url"], headers=self.headers).status_code, 200)
+        original_unlink = Path.unlink
+        first = self.output / "clip_01.mp4"
+
+        def crash_after_first(path, *args, **kwargs):
+            result = original_unlink(path, *args, **kwargs)
+            if path == first:
+                raise RuntimeError("simulated process stopped after its first deletion")
+            return result
+
+        with patch.object(Path, "unlink", crash_after_first), self.assertRaisesRegex(RuntimeError, "process stopped"):
+            studio.downloads.confirm(self.jid, receipt["token"])
+        self.assertFalse(first.exists())
+        self.assertTrue(source.exists())
+        recovered = studio.read_job(self.jid)
+        self.assertTrue(recovered["download_receipts"][receipt["token"]]["cleanup_authorized"])
+        from export_downloads import ExportDownloads
+        manager = ExportDownloads(studio.job_dir, studio.read_job, studio.save_job, studio.LOCK)
+        # The authorization journal must survive an outage longer than a
+        # normal browser receipt; it is still needed to remove saved media.
+        recovered["download_receipts"][receipt["token"]]["created_at"] = 1
+        manager.prune(recovered["download_receipts"], self.jid)
+        self.assertIn(receipt["token"], recovered["download_receipts"])
+        manager.cleanup([recovered])
+        self.assertFalse(list(self.output.glob("*.mp4")))
+        self.assertFalse(work.exists())
+        self.assertFalse(review.exists())
+        self.assertTrue(studio.read_job(self.jid)["download_receipts"][receipt["token"]]["confirmed"])
+
     def test_full_stream_is_kept_until_confirmed_and_only_saved_export_is_removed(self):
         (self.output / "clip_01.jpg").write_bytes(b"thumbnail")
         (self.output / self.job["zip_file"]).write_bytes(b"stale archive")

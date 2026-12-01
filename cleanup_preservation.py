@@ -7,7 +7,7 @@ protected; a new crop itself can still remove source pixels.
 """
 from pathlib import Path
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageStat, UnidentifiedImageError
 
 from brand_only import POSITIONS
 from cleanup_render import _even_bounds
@@ -100,3 +100,66 @@ def automatic_regions_around_protected_logo(automatic, *, logo_path, frame_width
             continue
         retained.append(mask)
     return retained
+
+
+def recognize_existing_logo(frame_paths, frame_times, logo_path):
+    """Conservatively recognize a saved, opaque detailed logo in any corner.
+
+    This supplements configured placement protection. It does not claim to
+    identify recolored, animated, translucent or substantially different logos.
+    Two sampled frames must match; plain colored assets are not distinctive
+    enough for automatic recognition. Results preserve evidence timestamps.
+    """
+    if len(frame_paths) < 2:
+        return []
+    try:
+        with Image.open(logo_path) as opened:
+            template = opened.convert("RGBA")
+    except (OSError, ValueError):
+        return []
+    alpha = template.getchannel("A").point(lambda value: 255 if value >= 240 else 0)
+    if ImageStat.Stat(alpha).mean[0] < 255 * .12:
+        return []
+    if max(ImageStat.Stat(template.convert("RGB"), mask=alpha).stddev) < 35:
+        return []
+    sample_ids = sorted(set((0, len(frame_paths) // 2, len(frame_paths) - 1)))
+    observations = []
+    for frame_id in sample_ids:
+        with Image.open(frame_paths[frame_id]) as opened:
+            frame = opened.convert("RGB")
+            frame.thumbnail((480, 480), Image.Resampling.LANCZOS)
+        width, height = frame.size
+        margin = round(width * .035)
+        best = None
+        for percent in range(15, 41):
+            logo_width = max(8, round(width * percent / 100))
+            logo_height = max(4, round(template.height * logo_width / template.width))
+            if logo_height + margin >= height:
+                continue
+            scaled = template.resize((logo_width, logo_height), Image.Resampling.LANCZOS)
+            opaque = scaled.getchannel("A").point(lambda value: 255 if value >= 245 else 0)
+            rgb = scaled.convert("RGB")
+            for left in (margin, width - logo_width - margin):
+                for top in (margin, height - logo_height - margin):
+                    for dx, dy in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
+                        x, y = left + dx, top + dy
+                        patch = frame.crop((x, y, x + logo_width, y + logo_height))
+                        error = sum(ImageStat.Stat(ImageChops.difference(rgb, patch), mask=opaque).mean) / 3
+                        if error <= 16 and (best is None or error < best[0]):
+                            best = (error, {"x": x / width * 100, "y": y / height * 100,
+                                            "w": logo_width / width * 100, "h": logo_height / height * 100})
+        if best:
+            observations.append((frame_id, best[1], best[0]))
+    results = []
+    for frame_id, box, error in observations:
+        matching = [(other_id, other_error) for other_id, other, other_error in observations
+                    if all(abs(other[key] - box[key]) <= 2 for key in ("x", "y", "w", "h"))]
+        if len(matching) < 2 or any(all(abs(previous[key] - box[key]) <= 2
+                                      for key in ("x", "y", "w", "h")) for previous in results):
+            continue
+        results.append({**{key: round(value, 2) for key, value in box.items()},
+                        "confidence": round(100 - max(value for _, value in matching)),
+                        "evidence_frames": len(matching),
+                        "start": min(frame_times[index] for index, _ in matching),
+                        "end": max(frame_times[index] for index, _ in matching)})
+    return results

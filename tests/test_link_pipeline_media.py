@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +26,10 @@ from brand_only import probe_media
                      'FFmpeg and FFprobe required for automatic-pipeline verification')
 class AutomaticLinkMediaTests(unittest.TestCase):
     def setUp(self):
+        # Each independent test server begins outside the shutdown lifecycle.
+        shutdown = patch.object(studio, 'SHUTTING_DOWN', threading.Event())
+        shutdown.start()
+        self.addCleanup(shutdown.stop)
         self.temp = tempfile.TemporaryDirectory(dir='/workspace' if Path('/workspace').is_dir() else None)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -131,6 +136,13 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         self.assertFalse(list(self.scratch.rglob('*')), 'No intermediate download or source copy should remain')
         self.assertTrue(self.original.exists(), 'The fixture represents the untouched remote original')
 
+    def assert_source_retained_for_review(self, job_id):
+        source = studio.durable_source(studio.read_job(job_id))
+        self.assertIsNotNone(source, 'A private working source enables edits until the final save')
+        self.assertTrue(source.exists())
+        self.assertEqual(source.parent, studio.job_dir(job_id) / '.work')
+        self.assertFalse(list(self.scratch.rglob('*')), 'Loose ephemeral download files must not accumulate')
+
     def test_conversion_branded_video_and_confirmed_save_cleanup(self):
         import link_pipeline
         core = studio.converter.load()
@@ -144,7 +156,7 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         self.assertEqual(result['available_exports'], 1)
         self.assertEqual(set(core.jobs), before_core_ids, 'The automatic pipeline must not create manual converter jobs')
         self.assertEqual(len(self.converted_paths), 1)
-        self.assert_source_released(job_id)
+        self.assert_source_retained_for_review(job_id)
         self.assertNotIn('source', result)
         clip = result['clips'][0]
         self.assertTrue(clip['technical']['verified'])
@@ -199,7 +211,7 @@ class AutomaticLinkMediaTests(unittest.TestCase):
             retried = self.wait_finished(retry_id)
         self.assertNotEqual(retry_id, job_id)
         self.assertEqual(retried['status'], 'completed', retried)
-        self.assert_source_released(retry_id)
+        self.assert_source_retained_for_review(retry_id)
 
     def test_one_hour_pipeline_preserves_end_marker_audio_and_full_duration(self):
         import array
@@ -227,7 +239,7 @@ class AutomaticLinkMediaTests(unittest.TestCase):
         self.assertTrue(clip['technical']['full_length'])
         self.assertTrue(clip['technical']['logo_added'])
         self.assertEqual((final['width'], final['height']), (160, 96))
-        self.assert_source_released(job_id)
+        self.assert_source_retained_for_review(job_id)
 
         def marker(timestamp):
             frame = subprocess.run([

@@ -9,10 +9,10 @@ const routes={
     ["Is the converter free?","Yes. There is no account, subscription or payment required. Downloads are not subject to a daily conversion quota, but server capacity and permitted sources still apply."],
     ["What YouTube links work?","Normal watch URLs, youtu.be share links, Shorts, embed URLs, and finished livestream URLs. Private, age-gated or otherwise restricted content may fail."],
     ["Which formats are available?","Best available (Auto) is selected by default. For MP3, Auto encodes the best source audio at up to 320 kbps; this cannot improve a lower-quality source. For MP4, Auto chooses a complete video and audio selection that fits the available processing space. Long videos prefer up to 1080p and 30 fps when available. You can also choose manual quality limits."],
-    ["How long can my video be?","Up to 240 minutes for MP3 conversion and up to 240 minutes for MP4 conversion."],
+    ["How long can my video be?","Up to 3 hours (180 minutes) for MP3 or MP4, from a supported link or an uploaded file. Available processing space can limit file size and output quality."],
     ["Why does a conversion sometimes fail?","YouTube may restrict access, the original may be unavailable, the source may exceed size limits, or the server may be temporarily busy. Videos that require sign-in or bypassing restrictions are not supported."],
     ["Where is the file saved?","In your browser's normal downloads folder. On phones, check Files or Downloads."],
-    ["How long is the download available?","Completed downloads remain temporarily accessible for approximately one hour, after which the server removes them."],
+    ["How long is the download available?","Completed videos stay available until a successful save is confirmed or you explicitly delete them. Save your files to your computer; the server is temporary processing space, not an archive."],
     ["Can I convert multiple videos at once?","Yes. Select Multiple links, paste 2–100 different YouTube video URLs (one per line), then choose MP3 or MP4. The app converts up to two concurrently at the best available quality and offers one ZIP with a separate folder for every successfully converted video. Playlists are not supported."],
     ["Do you support YouTube playlists?","No. Paste individual video or Shorts URLs in the Multiple links tab instead."],
     ["Do I need permission to download?","Yes. Use the service only for media you own or are authorized to download, and observe the platform's terms."]
@@ -36,7 +36,7 @@ const routes={
  },
  "/privacy":{
    eyebrow:"YOUR INFORMATION",title:"Privacy & data handling",subtitle:"How ClipConvert handles conversion files, contact reports and browser data.",
-   html:"<article class=\"info-card legal-policy\"><p class=\"legal-meta\"><strong>Effective:</strong> November 8, 2026 · <strong>Website:</strong> ClipConvert</p><h3>What this policy covers</h3><p>ClipConvert is a browser-accessible media conversion service. This notice describes the application's current handling of information, not the practices of third-party websites you visit or link to. The independent operator's legal name and mailing information must be published after those details are confirmed.</p><h3>Information we process</h3><p>To perform conversions, the service processes the URLs you submit, video titles and metadata, output format and quality settings, processing records, and temporary converted files. An HTTP-only signed browser-session cookie is used to manage rate limits and lasts up to 30 days. Direct API users without this cookie may be limited using the network address visible to the server. Your browser can store recent job identifiers in localStorage until you clear its history or site data.</p><h3>Contact and rights requests</h3><p>The contact and copyright reporting forms collect your supplied name, email, report and related links. These messages are kept in a private operator inbox for up to 90 days or deleted earlier by an operator. Outgoing email copies, if enabled, are sent only to a configured support recipient. Do not submit passwords, payment details, identity documents or other unnecessary sensitive information.</p><h3>How information is used</h3><p>Information is used to provide conversions, prevent abuse, troubleshoot failures, secure access to the operator dashboard, respond to support and rights reports, and measure aggregate daily conversion success or failure. The application's current source does not include third-party advertising trackers or behavioral analytics scripts.</p><h3>Storage and deletion</h3><p>Converted files and their job records normally expire about one hour after completion, including downloadable ZIPs. A persistent Railway volume helps those files survive a service restart during the available period; it is not a permanent user media library. Daily aggregate counts contain no submitted name or email, while infrastructure access/security logs may be held under the provider's own retention practices.</p><h3>Service providers and third parties</h3><p>Railway hosts the service and temporary media storage; GitHub supports source code and automated deployment/testing. Conversion requires requesting media and metadata from the originating service, including YouTube where applicable. Google Fonts assets may cause a browser request to Google. Such providers apply their own terms and privacy policies.</p><h3>Your choices and requests</h3><p>You may clear conversion history through the homepage and remove cookies using your browser settings. For questions, corrections, or deletion requests relating to a contact report, use <a href=\"/contact\">the ClipConvert support form</a> and supply the reference provided on submission. Applicable rights depend on your location and circumstances. Please do not submit another person's private data without authorization.</p><h3>Security and changes</h3><p>ClipConvert uses HTTPS, access controls for its private dashboard, temporary media retention, and limits on requests and storage. No system can guarantee absolute security. This page may be updated as providers, domains, or data practices change; substantive updates should be reflected here.</p></article>"
+   html:"<article class=\"info-card legal-policy\"><p class=\"legal-meta\"><strong>Effective:</strong> November 8, 2026 · <strong>Website:</strong> ClipConvert</p><h3>What this policy covers</h3><p>ClipConvert is a browser-accessible media conversion service. This notice describes the application's current handling of information, not the practices of third-party websites you visit or link to. The independent operator's legal name and mailing information must be published after those details are confirmed.</p><h3>Information we process</h3><p>To perform conversions, the service processes the URLs you submit, video titles and metadata, output format and quality settings, processing records, and temporary converted files. An HTTP-only signed browser-session cookie is used to manage rate limits and lasts up to 30 days. Direct API users without this cookie may be limited using the network address visible to the server. Your browser can store recent job identifiers in localStorage until you clear its history or site data.</p><h3>Contact and rights requests</h3><p>The contact and copyright reporting forms collect your supplied name, email, report and related links. These messages are kept in a private operator inbox for up to 90 days or deleted earlier by an operator. Outgoing email copies, if enabled, are sent only to a configured support recipient. Do not submit passwords, payment details, identity documents or other unnecessary sensitive information.</p><h3>How information is used</h3><p>Information is used to provide conversions, prevent abuse, troubleshoot failures, secure access to the operator dashboard, respond to support and rights reports, and measure aggregate daily conversion success or failure. The application's current source does not include third-party advertising trackers or behavioral analytics scripts.</p><h3>Storage and deletion</h3><p>Completed converted videos, including files in ZIP downloads, are removed after a successful save is confirmed or an explicit deletion. Undownloaded completed videos do not expire after one hour. Temporary inputs and incomplete work are cleaned separately. Small job records may remain to show processing and save history. A persistent Railway volume helps unfinished downloads survive a service restart; it is not a permanent user media library. Daily aggregate counts contain no submitted name or email, while infrastructure access/security logs may be held under the provider's own retention practices.</p><h3>Service providers and third parties</h3><p>Railway hosts the service and temporary media storage; GitHub supports source code and automated deployment/testing. Conversion requires requesting media and metadata from the originating service, including YouTube where applicable. Google Fonts assets may cause a browser request to Google. Such providers apply their own terms and privacy policies.</p><h3>Your choices and requests</h3><p>You may clear conversion history through the homepage and remove cookies using your browser settings. For questions, corrections, or deletion requests relating to a contact report, use <a href=\"/contact\">the ClipConvert support form</a> and supply the reference provided on submission. Applicable rights depend on your location and circumstances. Please do not submit another person's private data without authorization.</p><h3>Security and changes</h3><p>ClipConvert uses HTTPS, access controls for its private dashboard, temporary media retention, and limits on requests and storage. No system can guarantee absolute security. This page may be updated as providers, domains, or data practices change; substantive updates should be reflected here.</p></article>"
  },
  "/copyright":{
    eyebrow:"RIGHTS & OWNERSHIP",title:"Copyright & rights reporting",subtitle:"An organized way for rights holders to submit detailed reports.",
@@ -44,7 +44,7 @@ const routes={
  },
  "/terms":{
    eyebrow:"PLEASE READ",title:"Terms of use",subtitle:"Plain-language terms describing what ClipConvert does and its limits.",
-   html:"<article class=\"info-card legal-policy\"><p class=\"legal-meta\"><strong>Effective:</strong> November 8, 2026</p><h3>Purpose and eligibility</h3><p>ClipConvert provides a free web interface for converting media that you own or are authorized to download and process. By using the service, you agree to comply with applicable laws, copyright requirements, and the terms of any source platform. Do not use this utility where downloading the material would be unauthorized.</p><h3>What is and is not provided</h3><p>The service offers MP3 and MP4 conversion, uploads of supported media formats, and optional multiple-link processing. Features, output quality, available formats and performance may vary with source media, server capacity and access restrictions. A displayed output bitrate cannot increase quality beyond its source. ClipConvert is not associated with YouTube.</p><h3>Current operational limits</h3><p>To protect stability, the service currently permits up to 100 distinct links in a batch with no daily conversion quota. Processing remains subject to temporary storage, available workers and source-platform restrictions. Typical upload size is limited to 100 MB, converted files to 512 MB, and source durations to 240 minutes for MP3 or MP4. Limits may change, and completed temporary downloads generally expire about one hour later. Restart-safe temporary storage is not a permanent backup service.</p><h3>Prohibited use</h3><p>You must not submit media that you lack rights to use, infringe intellectual-property rights, bypass technical access protections, abuse automated conversions, probe or attack the infrastructure, or use other people's private content without permission. Accounts or requests can be restricted and offending temporary media may be removed to protect the service or respond to valid complaints.</p><h3>Your responsibility</h3><p>You are responsible for validating your rights, reviewing conversion results before relying on them, and retaining your own copies. ClipConvert does not guarantee uninterrupted operation, continuous availability of a specific third-party source, or error-free media output.</p><h3>Service availability and liability</h3><p>The service is made available on an as-available basis. To the extent permitted by applicable law, the operator disclaims implied warranties relating to fitness, uninterrupted operation and availability. Nothing in these terms limits rights or remedies that cannot lawfully be excluded.</p><h3>Copyright and privacy</h3><p>Read the <a href=\"/copyright\">copyright reporting policy</a> and <a href=\"/privacy\">privacy information</a>. Questions and reports can be submitted through the <a href=\"/contact\">contact form</a>.</p><h3>Operator information</h3><p>ClipConvert is currently identified publicly by its product name. Its separate legal operating entity, mailing address, and any jurisdiction-specific mandatory disclosures must be supplied and verified before this page can be treated as final legal terms. No affiliation with other businesses is asserted.</p></article>"
+   html:"<article class=\"info-card legal-policy\"><p class=\"legal-meta\"><strong>Effective:</strong> November 8, 2026</p><h3>Purpose and eligibility</h3><p>ClipConvert provides a free web interface for converting media that you own or are authorized to download and process. By using the service, you agree to comply with applicable laws, copyright requirements, and the terms of any source platform. Do not use this utility where downloading the material would be unauthorized.</p><h3>What is and is not provided</h3><p>The service offers MP3 and MP4 conversion, uploads of supported media formats, and optional multiple-link processing. Features, output quality, available formats and performance may vary with source media, server capacity and access restrictions. A displayed output bitrate cannot increase quality beyond its source. ClipConvert is not associated with YouTube.</p><h3>Current operational limits</h3><p>To protect stability, the service currently permits up to 100 distinct links in a batch with no daily conversion quota. Processing remains subject to temporary storage, available workers and source-platform restrictions. Link and uploaded-file conversions support recordings up to 3 hours (180 minutes) in MP3 or MP4. The upload limit is shown in the converter and depends on server configuration. Large uploads use small resumable parts. File sizes and output quality remain subject to available processing space. Limits may change. Completed video copies are removed after a successful save is confirmed or an explicit deletion. Restart-safe temporary storage is not a permanent backup service.</p><h3>Prohibited use</h3><p>You must not submit media that you lack rights to use, infringe intellectual-property rights, bypass technical access protections, abuse automated conversions, probe or attack the infrastructure, or use other people's private content without permission. Accounts or requests can be restricted and offending temporary media may be removed to protect the service or respond to valid complaints.</p><h3>Your responsibility</h3><p>You are responsible for validating your rights, reviewing conversion results before relying on them, and retaining your own copies. ClipConvert does not guarantee uninterrupted operation, continuous availability of a specific third-party source, or error-free media output.</p><h3>Service availability and liability</h3><p>The service is made available on an as-available basis. To the extent permitted by applicable law, the operator disclaims implied warranties relating to fitness, uninterrupted operation and availability. Nothing in these terms limits rights or remedies that cannot lawfully be excluded.</p><h3>Copyright and privacy</h3><p>Read the <a href=\"/copyright\">copyright reporting policy</a> and <a href=\"/privacy\">privacy information</a>. Questions and reports can be submitted through the <a href=\"/contact\">contact form</a>.</p><h3>Operator information</h3><p>ClipConvert is currently identified publicly by its product name. Its separate legal operating entity, mailing address, and any jurisdiction-specific mandatory disclosures must be supplied and verified before this page can be treated as final legal terms. No affiliation with other businesses is asserted.</p></article>"
  }
 
 };
@@ -75,6 +75,7 @@ function getId(raw){
   }catch{return "";}
 }
 let format="mp3",pollTimer=null,batchTimer=null,sourceType="youtube";
+let converterConfig=null,converterConfigRequest=null,uploadController=null;
 let jobPollErrors=0,batchPollErrors=0;
 const APP_BASE=document.documentElement.dataset.basePath||"";
 function enteredBatchLinks(){
@@ -123,7 +124,139 @@ async function jsonOrError(res){
   return json;
 }
 
+function conversionBytes(value){
+  return value>=1073741824?(value/1073741824).toFixed(1).replace(/\.0$/,"")+" GB":Math.round(value/1048576)+" MB";
+}
+async function loadConverterConfig(){
+  if(converterConfig)return converterConfig;
+  if(converterConfigRequest)return converterConfigRequest;
+  converterConfigRequest=(async()=>{
+    const data=await jsonOrError(await fetch("/api/config",{cache:"no-store"}));
+    if(!(data.max_upload_bytes>0 && data.chunk_bytes>0 && data.max_duration_seconds>0))throw new Error("Upload limits are unavailable. Try again shortly.");
+    converterConfig=data;
+    $("uploadSizeLimit").textContent="Up to "+conversionBytes(data.max_upload_bytes)+" per file, subject to available processing space";
+    const minutes=Math.floor(data.max_duration_seconds/60),duration=minutes%60===0?minutes/60+" hours":minutes+" minutes";
+    $("conversionDurationHint").textContent="Full recordings up to "+duration+". Conversion keeps the original media without adding a channel logo, captions, or cleanup.";
+    return data;
+  })();
+  try{return await converterConfigRequest;}finally{converterConfigRequest=null;}
+}
+function conversionWait(milliseconds,signal){
+  return new Promise((resolve,reject)=>{
+    const aborted=()=>{clearTimeout(timer);signal?.removeEventListener("abort",aborted);reject(new DOMException("Upload canceled.","AbortError"));};
+    const timer=setTimeout(()=>{signal?.removeEventListener("abort",aborted);resolve();},milliseconds);
+    if(signal?.aborted)aborted();else signal?.addEventListener("abort",aborted,{once:true});
+  });
+}
+function conversionBusy(busy){
+  for(const id of ["convertButton","youtubeSourceButton","batchSourceButton","fileSourceButton","videoUrl","batchUrls","uploadInput","quality","rightsCheck"])$(id).disabled=busy;
+  document.querySelectorAll(".format-option").forEach(button=>button.disabled=busy);
+}
+function uploadStatus(message){$("uploadProgress").hidden=false;$("uploadProgress").textContent=message;}
+async function uploadForConversion(file,settings,signal){
+  const limits=await loadConverterConfig();
+  if(file.size<=0 || file.size>limits.max_upload_bytes)throw new Error("Choose a non-empty media file up to "+conversionBytes(limits.max_upload_bytes)+", subject to available processing space.");
+  const metadata=new FormData();metadata.append("filename",file.name);metadata.append("size",String(file.size));
+  let uploadId=null,accepted=false;
+  const waiting=async(error,staged)=>{
+    uploadStatus((staged?"Upload complete. ":"")+(error.status===507?
+      "Waiting for space. Save finished downloads to release processing space; this will resume automatically. You can cancel the waiting upload.":
+      "Waiting for another video to release processing space. This will resume automatically; you can cancel the waiting upload."));
+    await conversionWait(3000,signal);
+  };
+  try{
+    while(!uploadId){
+      if(signal.aborted)throw new DOMException("Upload canceled.","AbortError");
+      try{uploadStatus("Preparing upload of “"+file.name+"”…");uploadId=(await jsonOrError(await fetch("/api/video-uploads",{method:"POST",body:metadata,signal}))).upload_id;}
+      catch(error){if(![429,507].includes(error.status)||signal.aborted)throw error;await waiting(error,false);}
+    }
+    const path="/api/video-uploads/"+encodeURIComponent(uploadId);
+    let offset=0;
+    while(offset<file.size){
+      const end=Math.min(offset+limits.chunk_bytes,file.size),body=file.slice(offset,end);
+      for(let attempt=0;;){
+        if(signal.aborted)throw new DOMException("Upload canceled.","AbortError");
+        try{
+          const result=await jsonOrError(await fetch(path+"?offset="+offset,{method:"PUT",body,signal}));
+          if(result.offset!==end)throw new Error("Upload progress was out of sync. Cancel and select the file again.");
+          offset=end;uploadStatus("Uploading “"+file.name+"” · "+Math.floor(offset*100/file.size)+"% · "+conversionBytes(offset)+" / "+conversionBytes(file.size));break;
+        }catch(error){
+          if(signal.aborted || error.name==="AbortError")throw error;
+          if([429,507].includes(error.status)){await waiting(error,false);continue;}
+          if(attempt>=2 || error.status && error.status<500 && error.status!==408)throw error;
+          uploadStatus("Connection interrupted. Retrying the current upload part…");await conversionWait(500*(++attempt),signal);
+        }
+      }
+    }
+    const payload=new FormData();payload.append("upload_id",uploadId);payload.append("format",settings.format);payload.append("quality",settings.quality);payload.append("rights_confirmed","true");
+    while(true){
+      if(signal.aborted)throw new DOMException("Upload canceled.","AbortError");
+      $("cancelUpload").disabled=true;
+      try{
+        uploadStatus("Upload complete. Starting "+settings.format.toUpperCase()+" conversion…");
+        const response=await fetch("/api/upload-complete",{method:"POST",body:payload,signal});
+        if(!response.ok)await jsonOrError(response);
+        accepted=true;return response;
+      }catch(error){
+        if(![429,507].includes(error.status)||signal.aborted)throw error;
+        $("cancelUpload").disabled=false;await waiting(error,true);
+      }
+    }
+  }finally{
+    if(uploadId && !accepted)await fetch("/api/video-uploads/"+encodeURIComponent(uploadId),{method:"DELETE"}).catch(()=>{});
+  }
+}
+
 let manualSaveBusy=false,manualSavePending=null,manualSaveAbort=null,manualSaveLast=null;
+function rawDownloadCanceled(signal){if(signal?.aborted)throw new DOMException("Save canceled.","AbortError");}
+async function writePreparedMedia(handle,prepared,signal,onProgress=()=>{}){
+  const total=Number(prepared.bytes),maximumPart=16*1048576;
+  if(!Number.isSafeInteger(total)||total<=0||!prepared.token)throw new Error("This media file is no longer available.");
+  const advertised=Number(prepared.chunk_bytes),partSize=Number.isSafeInteger(advertised)&&advertised>0?Math.min(advertised,maximumPart):maximumPart;
+  const ranged=prepared.range_supported===true && total>partSize;
+  const writer=await handle.createWritable();let closed=false;
+  try{
+    for(let start=0;start<total;start+=ranged?partSize:total){
+      const end=Math.min(start+(ranged?partSize:total),total),expected=end-start;
+      for(let attempt=0;;attempt++){
+        rawDownloadCanceled(signal);let reader=null,finished=false;
+        try{
+          let response;
+          try{response=await fetch(prepared.download_url,{signal,cache:"no-store",headers:ranged?{Range:"bytes="+start+"-"+(end-1)}:{}});}
+          catch(error){if(error.name!=="AbortError")error.retryableTransfer=true;throw error;}
+          if(!response.ok){
+            try{await jsonOrError(response);}catch(error){error.retryableTransfer=[408,429].includes(error.status)||error.status>=500;throw error;}
+          }
+          if(response.status!==(ranged?206:200) || Number(response.headers.get("Content-Length"))!==expected ||
+              response.headers.get("X-ClipConvert-Receipt")!==prepared.token ||
+              ranged && response.headers.get("Content-Range")!=="bytes "+start+"-"+(end-1)+"/"+total){
+            if(response.body)await response.body.cancel().catch(()=>{});
+            throw new Error("The download changed or returned an incomplete range. Try downloading again.");
+          }
+          if(!response.body)throw new Error("Your browser could not stream this media file.");
+          reader=response.body.getReader();let received=0;
+          while(true){
+            rawDownloadCanceled(signal);let part;
+            try{part=await reader.read();}catch(error){if(error.name!=="AbortError")error.retryableTransfer=true;throw error;}
+            if(part.done){finished=true;break;}
+            if(!part.value?.byteLength)continue;
+            if(received+part.value.byteLength>expected)throw new Error("The download returned more data than expected. Try again.");
+            await writer.write(part.value);received+=part.value.byteLength;onProgress(start+received,total);
+          }
+          if(received!==expected)throw Object.assign(new Error("The connection stopped before this download part finished."),{retryableTransfer:true});
+          break;
+        }catch(error){
+          if(reader&&!finished)await reader.cancel().catch(()=>{});
+          if(signal?.aborted||error.name==="AbortError"||!ranged||!error.retryableTransfer||attempt>=2)throw error;
+          // Retry only this range; remove any partial bytes before rewriting it.
+          await writer.seek(start);await writer.truncate(start);onProgress(start,total);
+          await conversionWait(350*(attempt+1),signal);
+        }finally{if(reader)reader.releaseLock();}
+      }
+    }
+    rawDownloadCanceled(signal);await writer.close();closed=true;return total;
+  }finally{if(!closed)await writer.abort().catch(()=>{});}
+}
 function downloadName(title,extension){
   const name=String(title||"Video").replace(/[<>:"/\\|?*\u0000-\u001f]/g,"_").replace(/\s+/g," ").trim().replace(/[. ]+$/,"").slice(0,110)||"Video";
   return name+"."+extension;
@@ -219,6 +352,15 @@ async function saveManualDownload(link,native=false){
     manualSaveAbort=new AbortController();
     $("manualSaveCancel").hidden=false;
     manualSaveMessage("Saving to your computer…");
+    if(/^\/api\/download\/[a-f0-9]{32}$/.test(target.local)){
+      const prepared=await jsonOrError(await fetch("/api/downloads/prepare",{method:"POST",signal:manualSaveAbort.signal,
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({url:target.local})}));
+      const bytes=await writePreparedMedia(handle,prepared,manualSaveAbort.signal,(written,total)=>{
+        manualSaveMessage("Saving to your computer… "+Math.min(99,Math.floor(written/total*100))+"% · "+(written/1048576).toFixed(1)+" MB");
+      });
+      saved=true;manualSavePending={token:prepared.token,bytes,saved:true,...context};
+      $("manualSaveCancel").hidden=true;manualSaveMessage("File saved. Removing the online copy…");await confirmManualSave();return;
+    }
     const response=await fetch(target.url,{signal:manualSaveAbort.signal,cache:"no-store"});
     if(!response.ok)await jsonOrError(response);
     const token=response.headers.get("X-ClipConvert-Receipt");
@@ -448,13 +590,13 @@ async function findNextAutoSaveVideo(){
     return index>=0?{bid,index,item:batch.items[index]}:null;
   }catch{return null;}
 }
-async function confirmAutoSave(bid,jid,token){
-  const url="/api/batches/"+encodeURIComponent(bid)+"/autosaved/"+encodeURIComponent(jid);
+async function confirmAutoSave(receipt){
+  const url=receipt.confirm_url||"/api/downloads/confirm";
   for(let attempt=0;attempt<5;attempt++){
     try{
       const response=await fetch(url,{method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({token})});
+        body:JSON.stringify({token:receipt.token,bytes:receipt.bytes})});
       const data=await response.json();
       if(response.ok && data.status==="downloaded" && data.deleted)return true;
       // The server may not have finished closing its transfer stream yet.
@@ -477,33 +619,21 @@ async function saveAutoVideo(target){
     {create:true});
   const fileName=videoName+"."+(item.format==="mp3"?"mp3":"mp4");
   const fileHandle=await videoFolder.getFileHandle(fileName,{create:true});
-  const writer=await fileHandle.createWritable();
   const controller=new AbortController();
   autoSaveAbort=controller;
-  let complete=false;
   try{
-    const url="/api/batches/"+encodeURIComponent(bid)+"/autosave/"+encodeURIComponent(item.id);
-    const response=await fetch(url,{signal:controller.signal,cache:"no-store"});
-    if(!response.ok||!response.body)throw Error("The completed video could not be streamed.");
-    const receipt=response.headers.get("X-ClipConvert-Receipt");
-    if(!receipt)throw Error("The server did not issue a safe-download receipt.");
-    const expected=Number(response.headers.get("Content-Length")||0);
-    const reader=response.body.getReader();
-    let bytes=0;
-    while(true){
+    // The prepare payload uses the converter's local route even when its
+    // browser assets and request URLs are mounted inside Shorts Factory.
+    const local=["","api","download",item.id].join("/");
+    const prepared=await jsonOrError(await fetch("/api/downloads/prepare",{method:"POST",signal:controller.signal,
+      headers:{"Content-Type":"application/json"},body:JSON.stringify({url:local})}));
+    const bytes=await writePreparedMedia(fileHandle,prepared,controller.signal,(written,total)=>{
       if(autoSavePaused || activeBatchId!==bid || downloadMode!=="auto")throw Error("Automatic download was paused or batch changed.");
-      const part=await reader.read();
-      if(part.done)break;
-      bytes+=part.value.byteLength;
-      await writer.write(part.value);
-      setAutoSaveStatus("Saving "+videoName+"… "+(expected?Math.min(99,Math.floor(bytes/expected*100))+"%":Math.round(bytes/1048576)+" MB"));
-    }
-    if(expected && bytes!==expected)
-      throw Error("The video transfer was incomplete. The server copy was retained.");
-    await writer.close();
-    complete=true;
-    pendingAutoReceipts.set(item.id,{bid,jid:item.id,token:receipt});
-    const acknowledged=await confirmAutoSave(bid,item.id,receipt);
+      setAutoSaveStatus("Saving "+videoName+"… "+Math.min(99,Math.floor(written/total*100))+"%");
+    });
+    const receipt={bid,jid:item.id,token:prepared.token,confirm_url:prepared.confirm_url,bytes};
+    pendingAutoReceipts.set(item.id,receipt);
+    const acknowledged=await confirmAutoSave(receipt);
     if(!acknowledged)
       throw Error("Saved locally, but server cleanup has not been confirmed. ClipConvert is keeping its copy.");
     pendingAutoReceipts.delete(item.id);
@@ -511,9 +641,6 @@ async function saveAutoVideo(target){
     setAutoSaveStatus(autoSaveSavedCount+" saved from batch "+bid.slice(0,8)+" to "+selectedDirectory.name+
       ". Server copies released; processing may resume.");
   }finally{
-    if(!complete){
-      try{await writer.abort()}catch{}
-    }
     if(autoSaveAbort===controller)autoSaveAbort=null;
   }
 }
@@ -523,7 +650,7 @@ async function autoSavePump(){
   autoSaveBusy=true;
   try{
     for(const [id,receipt] of pendingAutoReceipts){
-      if(!await confirmAutoSave(receipt.bid,receipt.jid,receipt.token)){
+      if(!await confirmAutoSave(receipt)){
         setAutoSaveStatus("A video was saved locally, but server cleanup needs retry. The server copy remains available.");
         return;
       }
@@ -936,12 +1063,8 @@ async function submitConversion(e){
   if(sourceType==="file"){
     const file=$("uploadInput").files[0];
     if(!file){showError("formError","Choose an audio or video file to upload.");return;}
-    if(file.size>100*1024*1024){
-      showError("formError","This basic converter accepts files up to 100 MB. For larger videos, use the Shorts Factory upload link.");
-      return;
-    }
   }
-  $("convertButton").disabled=true;
+  conversionBusy(true);
   $("convertButton").querySelector("span").textContent=sourceType==="file"?"Uploading…":"Starting…";
   try{
     let response;
@@ -961,12 +1084,8 @@ async function submitConversion(e){
       return;
     }
     if(sourceType==="file"){
-      const payload=new FormData();
-      payload.append("file",$("uploadInput").files[0]);
-      payload.append("format",format);
-      payload.append("quality",$("quality").value);
-      payload.append("rights_confirmed","true");
-      response=await fetch("/api/upload",{method:"POST",body:payload});
+      uploadController=new AbortController();$("cancelUpload").hidden=false;$("cancelUpload").disabled=false;
+      response=await uploadForConversion($("uploadInput").files[0],{format,quality:$("quality").value},uploadController.signal);
     }else{
       response=await fetch("/api/jobs",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({url:clean($("videoUrl").value),format,
@@ -984,9 +1103,9 @@ async function submitConversion(e){
     showError("jobError","");
     updateProgress(data);
     poll(data.id);
-  }catch(err){showError("formError",err.message);}
+  }catch(err){showError("formError",err.name==="AbortError"?"Upload canceled. Your original file remains selected so you can try again.":err.message);}
   finally{
-    $("convertButton").disabled=false;
+    uploadController=null;$("cancelUpload").hidden=true;$("uploadProgress").hidden=true;conversionBusy(false);
     $("convertButton").querySelector("span").textContent=sourceType==="batch"?"Convert all videos":"Convert now";
   }
 }
@@ -1133,6 +1252,8 @@ document.addEventListener("DOMContentLoaded",()=>{
     }catch{showError("formError","Clipboard access is unavailable. Paste multiple links manually.");}
   });
   $("fileSourceButton").addEventListener("click",()=>setSource("file"));
+  $("cancelUpload").addEventListener("click",()=>uploadController?.abort());
+  void loadConverterConfig().catch(()=>{$("uploadSizeLimit").textContent="File size limits will be checked before uploading.";});
   $("uploadInput").addEventListener("change",()=>{
     const file=$("uploadInput").files[0];
     $("uploadFileName").textContent=file?file.name:"Choose a file from your device";

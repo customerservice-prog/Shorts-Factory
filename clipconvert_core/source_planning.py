@@ -192,10 +192,95 @@ def check_download_space(directory, plan, *, reserve_bytes=RESERVE_BYTES):
         raise ValueError("Temporary processing space is full. Save finished exports and try again.")
 
 
-def verify_complete_media(path, expected_duration, *, video=True, audio=True):
-    """Reject truncated transfers before exposing the source as a finished file."""
+def _finite_number(value, default=0):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _audio_duration(stream):
+    duration = positive(stream.get("duration"))
+    if duration:
+        return duration
+    # Some muxers expose the duration as timestamp ticks instead of seconds.
+    try:
+        numerator, denominator = str(stream.get("time_base", "")).split("/")
+        rate = positive(numerator) / positive(denominator)
+    except (ValueError, ZeroDivisionError):
+        return 0
+    return positive(positive(stream.get("duration_ts")) * rate)
+
+
+def audio_extent(metadata):
+    """Return a known audio duration and its endpoint on the source timeline.
+
+    A video can legitimately continue silently after its audio ends. Callers
+    that have original source metadata should use ``end`` when checking an
+    MP4 and ``duration`` for audio-only extraction, which removes start offsets.
+    ``None`` means the source did not expose a reliable audio extent; it must
+    not be replaced with an extent measured only from an unverified output.
+    """
+    track = next((item for item in metadata.get("streams", [])
+                  if item.get("codec_type") == "audio"), None)
+    if track is None:
+        return None
+    duration = _audio_duration(track)
+    if not duration:
+        return None
+    format_start = _finite_number((metadata.get("format") or {}).get("start_time"))
+    audio_start = _finite_number(track.get("start_time"), format_start)
+    endpoint = positive(audio_start - format_start + duration)
+    return {"duration": duration, "end": endpoint} if endpoint else None
+
+
+def _verify_audio_tail(path, expected_duration, tolerance):
+    """Decode a bounded tail when the container omits audio duration metadata.
+
+    Matroska/WebM commonly omit per-stream durations. A complete video track
+    must not conceal an audio track that ended much earlier. Decode at most
+    seven seconds to mono 8 kHz PCM, keeping both work and captured bytes small.
+    FFmpeg's accurate input seek discards samples before the requested point.
+    """
+    start = max(0, expected_duration - 6)
+    seconds = expected_duration - start
+    try:
+        result = subprocess.run([
+            "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-xerror",
+            "-ss", f"{start:.6f}", "-i", str(path), "-map", "0:a:0", "-vn",
+            "-t", f"{seconds + 1:.6f}", "-ar", "8000", "-ac", "1",
+            "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"],
+            capture_output=True, check=False, timeout=35)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("The ending of the original audio could not be verified. Try converting the source again.") from exc
+    if result.returncode:
+        raise ValueError("The ending of the original audio could not be decoded correctly.")
+    decoded_seconds = len(result.stdout) / (8000 * 2)
+    if decoded_seconds < max(.01, seconds - tolerance):
+        raise ValueError("The download did not contain the full original audio. Try converting the source again.")
+
+
+def verify_complete_media(path, expected_duration, *, video=True, audio=True,
+                          expected_audio_end=None):
+    """Reject shortened media relative to the original expected timeline.
+
+    ``expected_audio_end`` is seconds from the original container start, and
+    lets a caller preserve an intentional silent video tail. If omitted, the
+    caller is asserting that original audio reaches ``expected_duration``.
+    Audio-only callers pass the original audio duration as expected_duration.
+    """
+    expected_duration = positive(expected_duration)
+    if not expected_duration:
+        raise ValueError("The original media duration could not be verified.")
+    if expected_audio_end is None:
+        expected_audio_end = expected_duration
+    elif audio and not positive(expected_audio_end):
+        raise ValueError("The original audio ending could not be verified.")
+    expected_audio_end = positive(expected_audio_end)
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,duration",
+        ["ffprobe", "-v", "error", "-show_entries",
+         "format=duration,start_time:stream=codec_type,duration,start_time,duration_ts,time_base",
          "-of", "json", str(path)], capture_output=True, text=True, check=False, timeout=35)
     if result.returncode:
         raise ValueError("The completed media could not be verified.")
@@ -207,10 +292,21 @@ def verify_complete_media(path, expected_duration, *, video=True, audio=True):
     video_track = next((item for item in streams if item.get("codec_type") == "video"), None)
     if video and video_track is None:
         raise ValueError("The completed video is missing its video track.")
-    if audio and not any(item.get("codec_type") == "audio" for item in streams):
+    audio_track = next((item for item in streams if item.get("codec_type") == "audio"), None)
+    if audio and audio_track is None:
         raise ValueError("The completed video is missing its original audio.")
     durations = [positive((data.get("format") or {}).get("duration"))]
     if video_track and positive(video_track.get("duration")):
         durations.append(positive(video_track["duration"]))
     if not all(value and abs(value - expected_duration) <= 2 for value in durations):
         raise ValueError("The download did not contain the full original duration. Try converting the source again.")
+    if audio:
+        extent = audio_extent(data)
+        tolerance = 2  # Allow codec padding and ordinary mux timestamp rounding.
+        if extent:
+            # A legitimate delayed start has less audio duration but can still
+            # reach the original ending. MPEG-TS may offset all track timestamps.
+            if extent["end"] < expected_audio_end - tolerance:
+                raise ValueError("The download did not contain the full original audio. Try converting the source again.")
+        else:
+            _verify_audio_tail(path, expected_audio_end, tolerance)

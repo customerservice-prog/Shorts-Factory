@@ -1,4 +1,7 @@
 """Hour-length planning uses combined streams and actual filesystem capacity."""
+import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,6 +111,106 @@ class SourcePlanningTests(unittest.TestCase):
         plan = planning.SourcePlan((), 100, 100, 0, 720, True)
         with self.assertRaisesRegex(ValueError, "combined video and audio"):
             planning.check_download_space(self.source, plan)
+
+
+class MediaCompletenessTests(unittest.TestCase):
+    def metadata(self, audio_stream=None, *, duration=10800, format_start=0):
+        streams = [{"codec_type": "video", "duration": str(duration)}]
+        if audio_stream is not None:
+            streams.append({"codec_type": "audio", **audio_stream})
+        return {"format": {"duration": str(duration), "start_time": str(format_start)},
+                "streams": streams}
+
+    def verify(self, metadata, *, audio=True, expected_audio_end=None, expected_duration=10800, video=True):
+        result = SimpleNamespace(returncode=0, stdout=json.dumps(metadata))
+        with patch.object(planning.subprocess, "run", return_value=result) as probe:
+            planning.verify_complete_media("fixture.mp4", expected_duration, video=video, audio=audio,
+                                           expected_audio_end=expected_audio_end)
+            self.assertEqual(probe.call_count, 1)
+
+    def test_three_hour_video_cannot_hide_thirty_second_audio(self):
+        with self.assertRaisesRegex(ValueError, "full original audio"):
+            self.verify(self.metadata({"duration": "30"}))
+        self.verify(self.metadata({"duration": "10800"}))
+
+    def test_delayed_audio_and_container_offsets_preserve_the_original_ending(self):
+        self.verify(self.metadata({"start_time": "12", "duration": "10795"}, format_start=7))
+        self.verify(self.metadata({"start_time": "-0.023", "duration": "10800.046"}))
+        self.verify(self.metadata({"duration": "10799.95"}))
+
+    def test_known_source_audio_extent_preserves_an_intentional_silent_video_tail(self):
+        source = self.metadata({"start_time": "12", "duration": "7200"}, format_start=7)
+        extent = planning.audio_extent(source)
+        self.assertEqual(extent, {"duration": 7200, "end": 7205})
+        self.verify(source, expected_audio_end=extent["end"])
+        incomplete = self.metadata({"start_time": "12", "duration": "7000"}, format_start=7)
+        with self.assertRaisesRegex(ValueError, "full original audio"):
+            self.verify(incomplete, expected_audio_end=extent["end"])
+        self.assertIsNone(planning.audio_extent(self.metadata({})))
+        self.assertIsNone(planning.audio_extent(self.metadata()))
+
+    def test_mp3_expectation_is_original_audio_duration_not_silent_video_tail(self):
+        source = self.metadata({"start_time": "5", "duration": "7200"})
+        extent = planning.audio_extent(source)
+        output = {"format": {"duration": "7200.04", "start_time": "0.025"},
+                  "streams": [{"codec_type": "audio", "duration": "7200.04", "start_time": "0.025"}]}
+        self.verify(output, video=False, expected_duration=extent["duration"])
+        output["format"]["duration"] = output["streams"][0]["duration"] = "7000"
+        with self.assertRaisesRegex(ValueError, "full original duration"):
+            self.verify(output, video=False, expected_duration=extent["duration"])
+
+    def test_duration_timestamp_ticks_are_checked_when_seconds_are_missing(self):
+        self.verify(self.metadata({"duration": "N/A", "duration_ts": str(10800 * 48000),
+                                   "time_base": "1/48000"}))
+        with self.assertRaisesRegex(ValueError, "full original audio"):
+            self.verify(self.metadata({"duration_ts": str(30 * 48000), "time_base": "1/48000"}))
+
+    def test_silent_video_is_allowed_only_when_audio_is_not_expected(self):
+        self.verify(self.metadata(), audio=False)
+        with self.assertRaisesRegex(ValueError, "missing its original audio"):
+            self.verify(self.metadata())
+
+    def test_missing_audio_duration_decodes_bounded_tail_instead_of_certifying_metadata(self):
+        metadata = SimpleNamespace(returncode=0, stdout=json.dumps(self.metadata({})))
+        for decoded_seconds, passes in ((6, True), (1, False)):
+            with self.subTest(decoded_seconds=decoded_seconds):
+                decoded = SimpleNamespace(returncode=0, stdout=b"\0" * (8000 * 2 * decoded_seconds))
+                with patch.object(planning.subprocess, "run", side_effect=[metadata, decoded]) as probe:
+                    if passes:
+                        planning.verify_complete_media("fixture.webm", 10800)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "full original audio"):
+                            planning.verify_complete_media("fixture.webm", 10800)
+                    command = probe.call_args.args[0]
+                    self.assertEqual(command[command.index("-ss") + 1], "10794.000000")
+                    self.assertEqual(command[command.index("-t") + 1], "7.000000")
+                    self.assertEqual(probe.call_args.kwargs["timeout"], 35)
+
+    def test_unavailable_tail_decode_does_not_report_an_unverified_file_as_complete(self):
+        metadata = SimpleNamespace(returncode=0, stdout=json.dumps(self.metadata({})))
+        with patch.object(planning.subprocess, "run", side_effect=[metadata, subprocess.TimeoutExpired("ffmpeg", 35)]):
+            with self.assertRaisesRegex(ValueError, "audio could not be verified"):
+                planning.verify_complete_media("fixture.webm", 10800)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_real_matroska_tail_decode_rejects_missing_sound_at_the_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for sound_duration in (2, 8):
+                path = Path(folder) / (str(sound_duration) + ".mkv")
+                subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=blue:size=160x96:rate=2:duration=8",
+                    "-f", "lavfi", "-i", "sine=frequency=660:duration=" + str(sound_duration),
+                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                    "-c:a", "libopus", "-t", "8", str(path)],
+                    check=True, capture_output=True, timeout=20)
+                if sound_duration == 8:
+                    planning.verify_complete_media(path, 8)
+                else:
+                    with self.assertRaisesRegex(ValueError, "full original audio"):
+                        planning.verify_complete_media(path, 8)
+                    # The same short track is valid when the original source
+                    # was known to end its sound here and continue silently.
+                    planning.verify_complete_media(path, 8, expected_audio_end=2)
 
 
 if __name__ == "__main__":

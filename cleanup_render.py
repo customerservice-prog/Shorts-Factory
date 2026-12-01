@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from overlay_cleanup import delogo_filters, merge_cleanup_regions, normalize_masks
+from overlay_cleanup import delogo_filters, mask_enable, merge_cleanup_regions, normalize_masks
 
 
 CLEANUP_MODES = ("deep", "standard")
@@ -107,13 +107,14 @@ def cleanup_filter_graph(regions, width, height, directory, *, mode="deep",
                 f"[{label}_context]crop={pw}:{strip_height}:0:{strip_y}:exact=1,"
                 f"scale={pw+2*border}:{ph+2*border}:flags=bilinear[{label}_border]",
                 f"[{label}_border][{label}_small]overlay={border}:{border}:shortest=1:format=auto,"
-                f"format=yuv420p,removelogo=filename={mask_path},"
+                f"format=yuv420p,removelogo=filename={mask_path}" + mask_enable(region) + ","
                 f"crop={pw}:{ph}:{border}:{border},"
                 f"scale={cw}:{ch}:flags=bicubic,crop={w}:{h}:{x-cx}:{y-cy}[{label}_patch]",
             ])
         else:
-            graph.append(prepare + f",removelogo=filename={mask_path},"
+            graph.append(prepare + f",removelogo=filename={mask_path}" + mask_enable(region) + ","
                          f"scale={cw}:{ch}:flags=bicubic,crop={w}:{h}:{x-cx}:{y-cy}[{label}_patch]")
-        graph.append(f"[{label}_base][{label}_patch]overlay={x}:{y}:shortest=1:format=auto[{final}]")
+        graph.append(f"[{label}_base][{label}_patch]overlay={x}:{y}:shortest=1:format=auto"
+                     + mask_enable(region) + f"[{final}]")
         current = final
     return graph

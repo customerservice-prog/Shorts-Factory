@@ -14,8 +14,10 @@ import tempfile
 import threading
 import time
 import uuid
+import importlib.util
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
@@ -29,7 +31,7 @@ from branding import BRAND_DIR, PROFILE_ID, brand_path, list_brands, save_brand
 from review import PLATFORMS, AUDIO_RIGHTS, ORIGINALITY, inspect_export, risk_review
 from brand_only import LONG_VIDEO_SECONDS, POSITIONS, brand_full_video, probe_media
 from show_style import create_subtitle_file, create_follow_banner
-from overlay_cleanup import merge_cleanup_regions, normalize_masks, suggest_text_masks
+from overlay_cleanup import mask_active, merge_cleanup_regions, normalize_masks, suggest_text_masks
 from cleanup_render import validate_cleanup_mode
 from cleanup_preservation import automatic_regions_around_protected_logo
 from cleanup_preview import preview_frame
@@ -38,6 +40,9 @@ import video_uploads
 import link_pipeline
 from export_downloads import ExportDownloads
 from clipconvert_integration import NamespacedConverter
+from processing_capacity import (processing_slot, capacity_status, input_allocation,
+                                 CapacityBusy, InsufficientInputSpace)
+import workflow_support as workflow
 
 BASE = Path(os.getenv("DATA_DIR", "./data")).resolve()
 BASE.mkdir(parents=True, exist_ok=True)
@@ -57,10 +62,17 @@ ALLOWED_VIDEOS = video_uploads.VIDEO_EXTENSIONS
 ALLOWED_LOGOS = {".png", ".webp", ".jpg", ".jpeg"}
 ACTIVE_JOB_STATUSES = ("queued", "downloading", "analyzing", "rendering")
 LOGGER = logging.getLogger("uvicorn.error")
+SHUTTING_DOWN = threading.Event()
+QUEUED_JOBS = set()
+
+
+class ProcessingPaused(Exception):
+    """Leave private source/checkpoints available for the next container."""
 
 
 @asynccontextmanager
 async def lifespan(_app):
+    SHUTTING_DOWN.clear()
     await asyncio.to_thread(cleanup_stored_sources)
     sweeper = asyncio.create_task(video_uploads.expire_idle_uploads())
     download_sweeper = asyncio.create_task(expire_download_receipts())
@@ -68,6 +80,7 @@ async def lifespan(_app):
         async with converter.lifespan():
             yield
     finally:
+        SHUTTING_DOWN.set()
         sweeper.cancel()
         download_sweeper.cancel()
         with suppress(asyncio.CancelledError):
@@ -166,7 +179,7 @@ def update_job(job_id: str, **fields):
 
 def public_job(job: dict) -> dict:
     public = {key: value for key, value in job.items()
-              if key not in ("source", "logo", "download_receipts", "pipeline_workspace")}
+              if key not in ("source", "logo", "download_receipts", "pipeline_workspace", "caption_cues")}
     output = job_dir(job["id"]) / "outputs"
     public["clips"] = [{**clip, "available": not clip.get("downloaded", False)
                         and (output / clip.get("file", "")).is_file()}
@@ -174,8 +187,9 @@ def public_job(job: dict) -> dict:
     public["available_exports"] = sum(clip["available"] for clip in public["clips"])
     source = job.get("source")
     public["source_available"] = bool(
-        job.get("status") == "completed" and source and Path(source).is_file()
+        job.get("status") in ("completed", "awaiting_review") and source and Path(source).is_file()
     )
+    public["can_retry"] = job.get("mode") == "brand_only" and job.get("status") not in ACTIVE_JOB_STATUSES
     return public
 
 
@@ -244,7 +258,9 @@ def cleanup_old_jobs():
             continue
 
 
-def remove_source(path: Path) -> bool:
+def remove_source(path: Path | None) -> bool:
+    if path is None:
+        return False
     try:
         path.unlink()
         return True
@@ -256,8 +272,9 @@ def remove_source(path: Path) -> bool:
 
 
 def cleanup_stored_sources():
-    """Release original uploads written to the volume by previous versions."""
+    """Recover durable jobs, and release obsolete inputs from older versions."""
     removed = 0
+    resume = []
     for folder in iter_job_folders():
         try:
             job = read_job(folder.name)
@@ -265,6 +282,25 @@ def cleanup_stored_sources():
             continue
         updates = {}
         source = Path(job.get("source") or "")
+        if job.get("resume_supported") and job.get("mode") == "brand_only":
+            if job.get("status") in ACTIVE_JOB_STATUSES:
+                if job.get("cancel_requested"):
+                    shutil.rmtree(folder / ".work", ignore_errors=True)
+                    shutil.rmtree(folder / "outputs", ignore_errors=True)
+                    updates.update(status="cancelled", source=None, pipeline_workspace=None,
+                                   note="Cancelled processing files were removed.")
+                elif durable_source(job) or job.get("source_url"):
+                    updates.update(status="queued", stage="queued", progress=1,
+                                   resume_count=int(job.get("resume_count", 0)) + 1,
+                                   note="Resuming this video after a server restart.")
+                    resume.append(job["id"])
+                else:
+                    updates.update(status="interrupted", retryable=True,
+                                   note="The working source is unavailable. Choose Retry and upload the original.")
+            if updates:
+                update_job(folder.name, **updates)
+            # Completed/review sources are held only until the final save.
+            continue
         if source.suffix in ALLOWED_VIDEOS and source == folder / ("source" + source.suffix):
             if remove_source(source):
                 removed += 1
@@ -296,11 +332,121 @@ def cleanup_stored_sources():
                 LOGGER.warning("Could not update an interrupted Shorts Factory job", exc_info=True)
     if removed:
         LOGGER.info("Removed %d previously stored original uploads", removed)
+    for job_id in resume:
+        enqueue_job(job_id)
+
+
+def durable_source(job):
+    value = job.get("source")
+    if not value:
+        return None
+    source = Path(value)
+    workspace = job_dir(job["id"]) / ".work"
+    if (source.suffix.lower() in ALLOWED_VIDEOS and source.is_file() and not source.is_symlink()
+            and source.resolve().parent == workspace.resolve()):
+        return source
+    return None
+
+
+@contextmanager
+def input_copy_capacity(byte_count, job_key=None):
+    try:
+        with input_allocation(BASE, byte_count, job_key=job_key, reserve_bytes=180 * MIB):
+            yield
+    except CapacityBusy as exc:
+        raise HTTPException(429, "Waiting for the current video to release processing space. Your queued upload can be retried.",
+                            headers={"Retry-After": "3"}) from exc
+    except InsufficientInputSpace as exc:
+        raise HTTPException(507, "Save finished exports to release space before uploading the next video.") from exc
+
+
+def incoming_video_size(video, upload_id):
+    if upload_id is not None:
+        upload = video_uploads.get(upload_id)
+        upload.last_activity = time.monotonic()
+        return upload.size
+    return int(getattr(video, "size", None) or MAX_FULL_UPLOAD)
+
+
+def persist_source(job_id, source, *, allocation_held=False):
+    """Move a finished upload into its job's private recoverable workspace."""
+    source = Path(source)
+    folder = job_dir(job_id) / ".work"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = folder / ("source" + source.suffix.lower())
+    if source.resolve() == target.resolve():
+        return target
+    copy_bytes = source.stat().st_size if source.stat().st_dev != folder.stat().st_dev else 0
+    if allocation_held:
+        shutil.move(str(source), str(target))
+    else:
+        with input_copy_capacity(copy_bytes, job_key="studio:" + job_id):
+            shutil.move(str(source), str(target))
+    return target
+
+
+def enqueue_job(job_id):
+    with LOCK:
+        if job_id in QUEUED_JOBS:
+            return
+        QUEUED_JOBS.add(job_id)
+        try:
+            future = EXECUTOR.submit(run_queued_job, job_id)
+        except Exception:
+            QUEUED_JOBS.discard(job_id)
+            raise
+        future.add_done_callback(lambda _future: release_queued_job(job_id))
+
+
+def release_queued_job(job_id):
+    with LOCK:
+        QUEUED_JOBS.discard(job_id)
+        if SHUTTING_DOWN.is_set():
+            return
+        try:
+            job = read_job(job_id)
+        except HTTPException:
+            return
+        # Review becomes visible just before its preparation worker exits.
+        # A render accepted during that interval is already durable, but its
+        # first enqueue sees the old worker registration. Hand it over now.
+        if (job.get("status") == "queued" and job.get("render_requested")
+                and not job.get("cancel_requested")):
+            enqueue_job(job_id)
+
+
+def run_queued_job(job_id):
+    try:
+        with processing_slot("studio:" + job_id, kind="studio",
+                             check_cancelled=lambda: require_link_running(job_id),
+                             on_wait=lambda: update_job(job_id, status="queued", note="Waiting for the current video to release processing space…")):
+            job = read_job(job_id)
+            if job.get("source_type") == "link":
+                process_brand_link(job_id)
+            elif job.get("mode") == "brand_only":
+                process_brand_only(job_id)
+            else:
+                process(job_id)
+    except ProcessingPaused:
+        update_job(job_id, status="queued", stage="queued", note="Processing will resume after the server update.")
+    except link_pipeline.PipelineCancelled:
+        job = read_job(job_id)
+        clean_link_workspace(job)
+        update_job(job_id, status="cancelled", stage="cancelled", source=None, pipeline_workspace=None,
+                   note="Cancelled. Temporary video files were removed.")
+    except Exception:
+        LOGGER.exception("Queued video failed before a processing stage could report its result")
+        job = read_job(job_id)
+        clean_link_workspace(job)
+        cancelled = job.get("cancel_requested") or job.get("status") == "cancelled"
+        update_job(job_id, status="cancelled" if cancelled else "failed", stage="cancelled" if cancelled else "failed",
+                   source=None, pipeline_workspace=None, retryable=True,
+                   note="Cancelled. Temporary video files were removed." if cancelled else "This processing job could not start. Retry the video.")
 
 
 def process(job_id: str):
     job = read_job(job_id)
-    source = Path(job["source"])
+    source = Path(job["source"]) if job.get("source") else None
     try:
         def progress(percent: int, status: str, note: str):
             update_job(job_id, progress=max(0, min(100, int(percent))), status=status, note=note)
@@ -317,6 +463,8 @@ def process(job_id: str):
 
 
 def require_link_running(job_id: str):
+    if SHUTTING_DOWN.is_set():
+        raise ProcessingPaused()
     job = read_job(job_id)
     if job.get("cancel_requested") or job.get("status") == "cancelled":
         raise link_pipeline.PipelineCancelled()
@@ -328,6 +476,10 @@ def clean_link_workspace(job: dict):
     if not value:
         return
     path = Path(value)
+    durable = job_dir(job["id"]) / ".work"
+    if path == durable and not durable.is_symlink():
+        shutil.rmtree(durable, ignore_errors=True)
+        return
     current_root = path.parent.resolve() == UPLOAD_DIR.resolve()
     previous_root = (path.parent.name.startswith("shorts-factory-inputs-")
                      and path.parent.parent.resolve() == Path(tempfile.gettempdir()).resolve())
@@ -339,87 +491,102 @@ def clean_link_workspace(job: dict):
 
 
 def process_brand_link(job_id: str):
-    """One queue task converts privately, then runs the existing full-video render."""
+    """Persist stage boundaries so a restart can continue a long branding job."""
     job = read_job(job_id)
-    workspace = None
+    workspace = job_dir(job_id) / ".work"
     try:
         require_link_running(job_id)
         core = converter.load()
-        workspace = Path(tempfile.mkdtemp(prefix="link-" + job_id + "-", dir=UPLOAD_DIR))
-        with LOCK:
-            require_link_running(job_id)
-            update_job(job_id, pipeline_workspace=str(workspace), status="downloading", stage="converting",
-                       progress=2, note="Checking your video link…", error_code=None, retryable=True)
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        update_job(job_id, pipeline_workspace=str(workspace), resume_supported=True)
+        path = durable_source(job)
+        if path is None:
+            update_job(job_id, status="downloading", stage="converting", progress=2,
+                       note="Checking your video link…", error_code=None, retryable=True)
 
-        def progress(fraction, note):
-            require_link_running(job_id)
-            latest = read_job(job_id)
-            update_job(job_id, progress=max(latest.get("progress", 0), min(39, 2 + int(fraction * 37))), note=note)
+            def progress(fraction, note):
+                require_link_running(job_id)
+                latest = read_job(job_id)
+                update_job(job_id, progress=max(latest.get("progress", 0), min(39, 2 + int(fraction * 37))), note=note)
 
-        source = link_pipeline.download_source(core, job["source_url"], workspace, progress,
-                                                lambda: require_link_running(job_id), MAX_FULL_UPLOAD,
-                                                output_directory=BASE)
-        require_link_running(job_id)
-        path = Path(source["path"])
-        if path.is_symlink() or path.resolve().parent != workspace.resolve() or not path.is_file():
-            raise ValueError("The converted source is unavailable for processing.")
-        downloaded = probe_media(path)
-        tolerance = max(2, min(5, source["duration"] * .001))
-        video_duration = downloaded.get("video_duration")
-        if (downloaded["duration"] + tolerance < source["duration"] or
-                (isinstance(video_duration, (int, float)) and video_duration > 0
-                 and video_duration + tolerance < source["duration"])):
-            raise ValueError("The source download was incomplete. Retry the link or upload the original full video.")
-        if source.get("source_audio_expected") and not downloaded["has_audio"]:
-            raise ValueError("The original audio did not finish downloading. Retry the link or upload the original video.")
-        with LOCK:
+            for attempt in range(3):
+                try:
+                    source = link_pipeline.download_source(core, job["source_url"], workspace, progress,
+                        lambda: require_link_running(job_id), MAX_FULL_UPLOAD, output_directory=BASE)
+                    break
+                except (link_pipeline.PipelineCancelled, ProcessingPaused):
+                    raise
+                except Exception as exc:
+                    details = core.conversion_error(job["source_url"], exc)
+                    if not details.get("retryable") or attempt == 2:
+                        raise
+                    require_link_running(job_id)
+                    update_job(job_id, retry_attempt=attempt + 1,
+                               note="The source connection was interrupted. Retrying automatically…")
             require_link_running(job_id)
+            path = Path(source["path"])
+            if path.is_symlink() or path.resolve().parent != workspace.resolve() or not path.is_file():
+                raise ValueError("The converted source is unavailable for processing.")
+            downloaded = probe_media(path)
+            tolerance = max(2, min(5, source["duration"] * .001))
+            video_duration = downloaded.get("video_duration")
+            if (downloaded["duration"] + tolerance < source["duration"] or
+                    (isinstance(video_duration, (int, float)) and video_duration > 0
+                     and video_duration + tolerance < source["duration"])):
+                raise ValueError("The source download was incomplete. Retry the link or upload the original full video.")
+            if source.get("source_audio_expected") and not downloaded["has_audio"]:
+                raise ValueError("The original audio did not finish downloading. Retry the link or upload the original video.")
             update_job(job_id, source=str(path), filename=source["title"][:140] + ".mp4",
                        source_title=source["title"], source_duration=downloaded["duration"],
-                       source_original_duration=source["duration"],
-                       source_resolution=source.get("source_resolution"),
-                       stage="processing", status="analyzing", progress=40,
-                       note="Video converted. Applying your channel settings…")
-        # Run in this same executor task; waiting on another task would deadlock
-        # the default single-worker studio queue.
+                       source_original_duration=source["duration"], source_resolution=source.get("source_resolution"))
+        update_job(job_id, stage="processing", status="analyzing", progress=40,
+                   note="Source ready. Applying your channel settings…")
         process_brand_only(job_id)
+    except ProcessingPaused:
+        update_job(job_id, status="queued", stage="queued", note="Processing will resume after the server update.")
     except link_pipeline.PipelineCancelled:
         shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
-        update_job(job_id, source=None, status="cancelled", stage="cancelled", progress=0,
+        update_job(job_id, status="cancelled", stage="cancelled", progress=0,
                    note="Processing cancelled. Temporary video files were removed.", retryable=True)
     except Exception as exc:
         latest = read_job(job_id)
         shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
         if latest.get("cancel_requested"):
-            update_job(job_id, source=None, status="cancelled", stage="cancelled", progress=0,
+            update_job(job_id, status="cancelled", stage="cancelled", progress=0,
                        note="Processing cancelled. Temporary video files were removed.", retryable=True)
         else:
             details = converter.load().conversion_error(job["source_url"], exc)
-            update_job(job_id, source=None, status="failed", stage="failed", progress=0,
+            update_job(job_id, status="failed", stage="failed", progress=0,
                        note=details["error"], error_code=details["error_code"], retryable=details["retryable"])
     finally:
-        if workspace is not None:
+        latest = read_job(job_id)
+        if latest.get("status") in ("failed", "cancelled"):
             clean_link_workspace({"id": job_id, "pipeline_workspace": str(workspace)})
-        for name in ("show_captions.ass", "follow_banner.png"):
-            (job_dir(job_id) / name).unlink(missing_ok=True)
-        update_job(job_id, source=None, pipeline_workspace=None)
+            update_job(job_id, source=None, pipeline_workspace=None)
 
 
 def process_brand_only(job_id: str):
     """Preserve all source footage while applying the selected full-video settings."""
     job = read_job(job_id)
-    source = Path(job["source"])
+    source = Path(job["source"]) if job.get("source") else None
     linked = job.get("source_type") == "link"
 
     def report(**fields):
+        require_link_running(job_id)
         if linked:
-            require_link_running(job_id)
             if "progress" in fields:
                 fields["progress"] = 40 + int(fields["progress"] * .6)
-            fields["stage"] = "completed" if fields.get("status") == "completed" else "processing"
+            fields.setdefault("stage", "completed" if fields.get("status") == "completed" else "processing")
         update_job(job_id, **fields)
 
     try:
+        require_link_running(job_id)
+        if source is None:
+            raise ValueError("The working source is unavailable. Retry with the original video.")
+        source = persist_source(job_id, source)
+        update_job(job_id, source=str(source), pipeline_workspace=str(source.parent), resume_supported=True)
+        job = read_job(job_id)
+        signature = workflow.processing_signature(job)
         report(status="rendering", progress=8,
                    note="Branding full video; keeping all original seconds and audio...")
         folder = job_dir(job_id)
@@ -429,6 +596,7 @@ def process_brand_only(job_id: str):
         before = probe_media(job["source"])
         cleanup_mode = validate_cleanup_mode(job.get("cleanup_mode", "deep"))
         auto_scan = None
+        cleanup_policy = {}
         approved_masks = list(job.get("cleanup_regions", []))
         processing_warnings = []
         if job.get("auto_cleanup"):
@@ -438,13 +606,28 @@ def process_brand_only(job_id: str):
                 def scan_progress(fraction, note):
                     report(status="analyzing", progress=9 + int(fraction * 15), note=note)
 
-                auto_scan = suggest_text_masks(job["source"], before["duration"],
-                    mode=cleanup_mode, progress=scan_progress,
-                    check_cancelled=(lambda: require_link_running(job_id)) if linked else None)
+                auto_scan = workflow.checkpoint_read(folder, "scan", signature)
+                if auto_scan is None:
+                    auto_scan = suggest_text_masks(job["source"], before["duration"],
+                        mode=cleanup_mode, progress=scan_progress,
+                        check_cancelled=lambda: require_link_running(job_id),
+                        remove_text=not (job.get("preserve_existing_subtitles") or job.get("keep_existing_text")),
+                        remove_graphics=job.get("remove_old_logos", True),
+                        protected_logo_path=folder / "brand.png" if job.get("logo_already_embedded") else None)
+                    workflow.checkpoint_write(folder, "scan", signature, auto_scan)
+                from quality_review import automatic_cleanup_policy
+                cleanup_policy = automatic_cleanup_policy(auto_scan, approved_masks,
+                    already_reviewed=bool(job.get("cleanup_selection_reviewed")))
+                if cleanup_policy["blocked_regions"]:
+                    auto_scan["review_candidates"] = list(auto_scan.get("review_candidates", [])) + [
+                        {**region, "confidence": 100, "reason": "large_automatic_area",
+                         "message": "This large automatic area needs your review before repair."}
+                        for region in cleanup_policy["blocked_regions"]]
+                processing_warnings.extend(reason["message"] for reason in cleanup_policy["reasons"])
                 # Manual selections supplement the full-video scan. Previously
                 # a single manual box silently discarded every automatic region.
-                if job.get("cleanup_authorized"):
-                    combined = merge_cleanup_regions(approved_masks, auto_scan.get("regions", []))
+                if job.get("cleanup_authorized") and not job.get("cleanup_selection_reviewed"):
+                    combined = merge_cleanup_regions(approved_masks, cleanup_policy["automatic_regions"])
                     if job.get("logo_already_embedded"):
                         reference = folder / "brand.png"
                         try:
@@ -478,6 +661,10 @@ def process_brand_only(job_id: str):
                 report(source_scan=auto_scan,
                            cleanup_regions_applied=approved_masks, cleanup_mode=cleanup_mode)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                auto_scan = {"error": "scan_unavailable"}
+                from quality_review import automatic_cleanup_policy
+                cleanup_policy = automatic_cleanup_policy(auto_scan, approved_masks,
+                    already_reviewed=bool(job.get("cleanup_selection_reviewed")))
                 processing_warnings.append(
                     "Automatic overlay analysis failed. Unwanted logos may remain; inspect before publishing.")
                 report(source_scan={"error":"scan_unavailable"},
@@ -497,9 +684,17 @@ def process_brand_only(job_id: str):
                         report(status="analyzing", progress=25 + int(fraction * 19),
                                note=f"Creating speech captions: {min(100, int(fraction * 100))}% of the video analyzed…")
 
-                    words, language = transcribe(source, duration=before["duration"],
-                        progress=caption_progress,
-                        check_cancelled=(lambda: require_link_running(job_id)) if linked else None)
+                    previous_speech = workflow.checkpoint_read(folder, "speech", signature)
+                    if job.get("captions_edited"):
+                        words = workflow.cues_to_words(job.get("caption_cues", []))
+                        language = job.get("caption_language", "")
+                    elif previous_speech is not None:
+                        words, language = previous_speech["words"], previous_speech["language"]
+                    else:
+                        words, language = transcribe(source, duration=before["duration"],
+                            progress=caption_progress, vocabulary=job.get("caption_vocabulary", ""),
+                            check_cancelled=lambda: require_link_running(job_id))
+                        workflow.checkpoint_write(folder, "speech", signature, {"words": words, "language": language})
                     if words:
                         candidate = folder / "show_captions.ass"
                         count = create_subtitle_file(
@@ -519,12 +714,23 @@ def process_brand_only(job_id: str):
                             "Detected language: " + language +
                             ". Captions reflect detected speech; no Spanish translation was performed."
                         )
-                except link_pipeline.PipelineCancelled:
+                except (link_pipeline.PipelineCancelled, ProcessingPaused):
                     raise
                 except Exception:
                     processing_warnings.append(
                         "Automatic subtitles were unavailable. Video was still exported without invented captions."
                     )
+        cues = job.get("caption_cues", []) if job.get("captions_edited") else workflow.words_to_cues(words)
+        workflow.atomic_json(folder / "captions.json", {"cues": cues, "language": language})
+        report(source_duration=before["duration"], source_width=before["width"], source_height=before["height"],
+               caption_count=len(cues), caption_language=language, cleanup_review=cleanup_policy)
+        forced_review = bool(cleanup_policy.get("requires_review"))
+        if forced_review or (job.get("review_before_render") and not job.get("render_requested")):
+            report(status="awaiting_review", progress=44, stage="awaiting_review",
+                   note=("Automatic cleanup found uncertain or extensive areas. Review the selected repairs before rendering."
+                         if forced_review else "Review this video's cleanup areas and captions, then render your MP4."),
+                   warnings=processing_warnings)
+            return
         if job.get("follow_banner"):
             follow_banner = create_follow_banner(folder / "follow_banner.png")
         report(status="rendering", progress=46,
@@ -534,18 +740,24 @@ def process_brand_only(job_id: str):
 
         def report_render(fraction):
             nonlocal encode_progress
-            if linked:
-                require_link_running(job_id)
+            require_link_running(job_id)
             percent = 46 + int(fraction * 46)
             if percent > encode_progress:
                 encode_progress = percent
                 report(progress=percent, note="Rendering the full-length MP4…")
 
-        # Budget against the export volume. The source is on temporary disk.
+        # One shared producer owns the capacity; the private source is already
+        # present on the volume and is included in its current free space.
         output_budget = shutil.disk_usage(BASE).free - 128 * MIB
         if output_budget < 52 * MIB:
             raise ValueError("Download and remove finished exports to free space for a new MP4.")
-        technical = brand_full_video(
+        render_signature = workflow.render_signature(signature, approved_masks,
+                                                     [captions_path, job.get("logo"), follow_banner])
+        technical = workflow.checkpoint_read(folder, "render", render_signature)
+        if not target.is_file() or (technical and target.stat().st_size != technical.get("checkpoint_size")):
+            technical = None
+        if technical is None:
+            technical = brand_full_video(
             job["source"], target, job["logo"],
             position=job["logo_position"],
             crop_top=job["crop_top"], crop_bottom=job["crop_bottom"],
@@ -556,7 +768,9 @@ def process_brand_only(job_id: str):
             cleanup_mode=cleanup_mode,
             max_output_bytes=output_budget if before["duration"] >= LONG_VIDEO_SECONDS else None,
             progress=report_render
-        )
+            )
+            technical["checkpoint_size"] = target.stat().st_size
+            workflow.checkpoint_write(folder, "render", render_signature, technical)
         technical["source_cleanliness"] = (
             "needs_visual_review" if approved_masks or
             (auto_scan and auto_scan.get("suspected_prior_branding")) else
@@ -564,7 +778,32 @@ def process_brand_only(job_id: str):
         )
         technical["auto_cleanup_requested"] = bool(job.get("auto_cleanup"))
         technical["cleanup_sampled_frames"] = (auto_scan or {}).get("sampled_frames", 0)
-        report(progress=93, note="Verifying full video duration and audio...")
+        report(progress=93, note="Checking the finished picture, cleanup areas, duration and audio…")
+        from quality_review import review_rendered_video
+        try:
+            quality = review_rendered_video(source, target, duration=before["duration"],
+                cleanup_regions=approved_masks, source_scan=auto_scan,
+                crop_top=job["crop_top"], crop_bottom=job["crop_bottom"],
+                logo_path=job.get("logo"), logo_position=job["logo_position"],
+                logo_size=job.get("logo_size", 30), captions_added=technical["captions_added"],
+                follow_banner=bool(job.get("follow_banner")),
+                check_cancelled=lambda: require_link_running(job_id), preview_directory=folder / "review")
+        except (ProcessingPaused, link_pipeline.PipelineCancelled):
+            raise
+        except Exception:
+            LOGGER.warning("Finished-video review unavailable", exc_info=True)
+            quality = {"status": "needs_review", "checked_times": [], "visual_certified": False,
+                       "findings": [{"code": "review_unavailable", "severity": "warning", "start": 0,
+                                     "message": "The finished-picture check could not complete. Review the video before saving."}]}
+        if (job.get("auto_cleanup") and (auto_scan or {}).get("error")) or (
+                job.get("subtitle_mode") == "auto" and before["has_audio"] and not technical["captions_added"]):
+            quality["status"] = "needs_review"
+            quality.setdefault("findings", []).append({"code": "requested_step_incomplete", "severity": "warning",
+                "start": 0, "message": "A requested cleanup or caption step was unavailable. Review or retry this video."})
+        for finding in [*quality.get("findings", []), *quality.get("previews", [])]:
+            for key in ("before_preview", "after_preview"):
+                if finding.get(key):
+                    finding[key] = "/api/jobs/" + job_id + "/review/" + Path(finding[key]).name
         clip = {
             "file": "clip_01.mp4",
             "title": Path(job["filename"]).stem[:120],
@@ -606,18 +845,19 @@ def process_brand_only(job_id: str):
                 "detail": "Speech recognition can mishear Dominican slang, names and music. Watch the whole video and correct mistakes before distribution."
             })
         with LOCK:
-            if linked:
-                require_link_running(job_id)
-            remove_source(source)
-            report(source=None, status="completed", progress=100,
-                   note="Full-length branded video ready.",
+            require_link_running(job_id)
+            report(status="completed", progress=100,
+                   note="Finished video needs your review." if quality["status"] == "needs_review" else "Full-length branded video ready.",
                    clips=[clip], review=review, zip_file=None,
+                   quality_review=quality, review_approved=False,
                    cleanup_status=technical["source_cleanliness"],
                    transcript=" ".join(w["text"] for w in words)[:60000],
                    clip_length=round(before["duration"], 3),
                    warnings=processing_warnings + [
                        "Filming, adding subtitles, or applying a logo does not establish music rights or Facebook monetization eligibility."
                    ])
+    except ProcessingPaused:
+        update_job(job_id, status="queued", stage="queued", note="Processing will resume after the server update.")
     except link_pipeline.PipelineCancelled:
         remove_source(source)
         shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
@@ -626,13 +866,18 @@ def process_brand_only(job_id: str):
     except Exception as exc:
         remove_source(source)
         shutil.rmtree(job_dir(job_id) / "outputs", ignore_errors=True)
-        if linked and read_job(job_id).get("cancel_requested"):
+        if read_job(job_id).get("cancel_requested") or read_job(job_id).get("status") == "cancelled":
             update_job(job_id, source=None, status="cancelled", stage="cancelled", progress=0,
                        note="Processing cancelled. Temporary video files were removed.", retryable=True)
         else:
             update_job(job_id, source=None, status="failed", progress=0,
                        **({"stage": "failed", "error_code": "processing_failed", "retryable": True} if linked else {}),
                        note="Unable to brand the video: " + str(exc)[:350])
+    finally:
+        latest = read_job(job_id)
+        if latest.get("status") in ("failed", "cancelled"):
+            clean_link_workspace(latest)
+            update_job(job_id, source=None, pipeline_workspace=None)
 
 
 @app.post("/api/brand-links", status_code=202)
@@ -651,6 +896,10 @@ async def submit_brand_only(
     subtitle_style: str = Form("show"),
     follow_banner: bool = Form(False),
     keep_existing_text: bool = Form(False),
+    preserve_existing_subtitles: bool = Form(False),
+    remove_old_logos: bool = Form(True),
+    review_before_render: bool = Form(False),
+    caption_vocabulary: str = Form("", max_length=1500),
     performance_permission: str = Form("unknown"),
     release_reference: str = Form(""),
     cleanup_regions: str = Form("[]"),
@@ -681,9 +930,13 @@ async def submit_brand_only(
         masks = normalize_masks(cleanup_regions)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if keep_existing_text:
+    if keep_existing_text or preserve_existing_subtitles:
+        preserve_existing_subtitles = True
         subtitle_mode = "none"
-        follow_banner = auto_cleanup = False
+    try:
+        caption_vocabulary = workflow.vocabulary(caption_vocabulary)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if (masks or auto_cleanup) and not cleanup_authorized:
         raise HTTPException(400, "Confirm your permission before automatic or manual graphic removal.")
     if not (15 <= logo_size <= 40 and 60 <= logo_opacity <= 100):
@@ -737,6 +990,12 @@ async def submit_brand_only(
                 "subtitle_mode": subtitle_mode, "subtitle_style": subtitle_style,
                 "follow_banner": follow_banner,
                 "keep_existing_text": keep_existing_text,
+                "preserve_existing_subtitles": preserve_existing_subtitles,
+                "remove_old_logos": remove_old_logos,
+                "review_before_render": review_before_render,
+                "caption_vocabulary": caption_vocabulary,
+                "resume_supported": True,
+                "rights_acknowledged": True,
                 "performance_permission": performance_permission,
                 "release_reference": release_reference.strip(),
                 "cleanup_regions": masks,
@@ -773,16 +1032,23 @@ async def submit_brand_only(
             raise
         cleanup_old_jobs()
         for record in records:
-            EXECUTOR.submit(process_brand_link, record["id"])
+            enqueue_job(record["id"])
         return {"jobs": [public_job(record) for record in records]}
 
     source = None
     record = None
     try:
-        filename, source = await full_video_source(video, upload_id)
-        record = create_record(filename, source=source)
+        # Claim storage before consuming a resumable upload ID. A 429 can then
+        # retry the same completed upload without uploading its bytes again.
+        with input_copy_capacity(incoming_video_size(video, upload_id)):
+            filename, source = await full_video_source(video, upload_id)
+            record = create_record(filename, source=source)
+            source = await video_uploads.finish_file_operation(
+                lambda: persist_source(record["id"], source, allocation_held=True))
+            update_job(record["id"], source=str(source), pipeline_workspace=str(source.parent), source_type="upload")
+            record = read_job(record["id"])
         cleanup_old_jobs()
-        EXECUTOR.submit(process_brand_only, record["id"])
+        enqueue_job(record["id"])
         return public_job(record)
     except (Exception, asyncio.CancelledError):
         if source is not None:
@@ -797,17 +1063,18 @@ def cancel_link_processing(job_id: str, x_access_key: str | None = Header(defaul
     protect(x_access_key)
     with LOCK:
         job = read_job(job_id)
-        if job.get("source_type") != "link":
-            raise HTTPException(409, "This job does not support link-processing cancellation.")
+        if job.get("mode") != "brand_only":
+            raise HTTPException(409, "This job does not support full-video processing cancellation.")
         if job.get("status") == "cancelled":
             return public_job(job)
-        if job.get("status") not in ACTIVE_JOB_STATUSES:
+        if job.get("status") not in (*ACTIVE_JOB_STATUSES, "awaiting_review"):
             raise HTTPException(409, "Processing has already finished.")
         update_job(job_id, cancel_requested=True,
                    note="Stopping processing and removing temporary files…")
-        if job["status"] == "queued":
-            update_job(job_id, status="cancelled", stage="cancelled", progress=0,
-                       note="Processing cancelled. No video was downloaded.")
+        if job["status"] in ("queued", "awaiting_review"):
+            clean_link_workspace(job)
+            update_job(job_id, source=None, pipeline_workspace=None, status="cancelled", stage="cancelled", progress=0,
+                       note="Processing cancelled. Temporary video files were removed.")
         return public_job(read_job(job_id))
 
 
@@ -837,52 +1104,22 @@ async def clean_rebrand_saved_source(
     original = read_job(job_id)
     if original.get("status") != "completed":
         raise HTTPException(409, "The source project is not completed.")
-    fresh_id = uuid.uuid4().hex[:20]
-    folder = job_dir(fresh_id)
-    source = await source_for_edit(original, video, upload_id)
-    try:
-        if shutil.disk_usage(BASE).free < 180 * MIB:
-            raise HTTPException(507, "Download and remove finished exports to free space for the new MP4.")
-        folder.mkdir(parents=True, mode=0o700)
-        logo = folder / "brand.png"
-        shutil.copyfile(brand_path("bajo-mundo"), logo)
-        now = int(time.time())
-        record = {
-            "id": fresh_id, "filename": original.get("filename", "video"),
-            "created_at": now, "updated_at": now,
-            "status": "queued", "progress": 1,
-            "note": "Analyzing old graphics before creating separate Bajo Mundo version",
-            "mode": "brand_only", "source_job_id": job_id,
-            "source": str(source), "logo": str(logo),
-            "logo_position": "top_right", "logo_size": 24,
-            "logo_opacity": 100, "logo_already_embedded": False,
-            "brand_id": "bajo-mundo", "channel_name": "Bajo Mundo TV",
-            "subtitle_mode": "none", "subtitle_style": "show",
-            "follow_banner": False, "performance_permission": "unknown",
-            "rights": original.get("rights", "unknown"),
-            "audio_rights": original.get("audio_rights", "unknown"),
-            "originality": original.get("originality", "unknown"),
-            "target_platform": "facebook_reels",
-            "cleanup_regions": [], "cleanup_authorized": True,
-            "auto_cleanup": bool(auto_cleanup),
-            "cleanup_mode": cleanup_mode,
-            "crop_top": 0, "crop_bottom": 0,
-            "clip_count": 1, "clips": [], "warnings": [],
-            "review": None, "zip_file": None, "transcript": "",
-            "brand_name": "", "layout": "original", "captions": "none"
-        }
-        save_job(record)
-        EXECUTOR.submit(process_brand_only, fresh_id)
-        return public_job(record)
-    except Exception:
-        remove_source(source)
-        shutil.rmtree(folder, ignore_errors=True)
-        raise
+    # Revisions keep the source job's channel settings and can retrieve its
+    # original link again after a confirmed save removed the working input.
+    defaults = {"mode": "brand_only", "logo_position": "top_right", "logo_size": 30,
+                "logo_opacity": 100, "brand_id": "bajo-mundo", "subtitle_mode": "none",
+                "subtitle_style": "show", "crop_top": 0, "crop_bottom": 0,
+                "cleanup_regions": [], "follow_banner": False}
+    original = {**defaults, **original, "mode": "brand_only"}
+    changes = {"video": video, "upload_id": upload_id, "cleanup_authorized": True,
+               "auto_cleanup": auto_cleanup, "cleanup_mode": cleanup_mode}
+    return await clone_brand_job(original, changes)
 
 
 @app.post("/api/cleanup/preview")
 async def processed_cleanup_frame(
     frame: UploadFile = File(...),
+    timestamp: float = Form(0),
     cleanup_regions: str = Form("[]"),
     cleanup_authorized: bool = Form(False),
     cleanup_mode: str = Form("deep"),
@@ -916,13 +1153,13 @@ async def processed_cleanup_frame(
         result=await asyncio.to_thread(
             preview_frame,data,masks,logo,position=logo_position,
             logo_size=logo_size,logo_opacity=logo_opacity,
-            crop_top=crop_top,crop_bottom=crop_bottom,cleanup_mode=cleanup_mode
+            crop_top=crop_top,crop_bottom=crop_bottom,cleanup_mode=cleanup_mode,timestamp=timestamp
         )
     except (ValueError,OSError,RuntimeError) as exc:
         raise HTTPException(422,str(exc)[:240]) from exc
     return Response(
         result,media_type="image/jpeg",
-        headers={"Cache-Control":"no-store","X-Cleanup-Applied":str(len(masks)),
+        headers={"Cache-Control":"no-store","X-Cleanup-Applied":str(sum(mask_active(mask, timestamp) for mask in masks)),
                  "X-Preview-Notice":"Single frame, not a full-video quality certification"}
     )
 
@@ -932,6 +1169,8 @@ async def suggest_old_graphic_areas(
     video: UploadFile | None = File(None),
     upload_id: str | None = Form(None),
     cleanup_mode: str = Form("deep"),
+    preserve_existing_subtitles: bool = Form(False),
+    remove_old_logos: bool = Form(True),
     logo_already_embedded: bool = Form(False),
     brand_id: str = Form("bajo-mundo"),
     logo_position: str = Form("top_right"),
@@ -949,7 +1188,9 @@ async def suggest_old_graphic_areas(
     _, source = await full_video_source(video, upload_id)
     try:
         info = await asyncio.to_thread(probe_media, source)
-        scan = await asyncio.to_thread(suggest_text_masks, source, info["duration"], mode=cleanup_mode)
+        scan = await asyncio.to_thread(suggest_text_masks, source, info["duration"], mode=cleanup_mode,
+                                      remove_text=not preserve_existing_subtitles, remove_graphics=remove_old_logos,
+                                      protected_logo_path=brand_path(brand_id) if logo_already_embedded else None)
         if logo_already_embedded:
             settings = dict(logo_path=brand_path(brand_id), frame_width=info["width"],
                 frame_height=info["height"], position=logo_position, logo_size=logo_size,
@@ -1186,7 +1427,7 @@ async def create_job(
         }
         save_job(job)
         cleanup_old_jobs()
-        EXECUTOR.submit(process, job_id)
+        enqueue_job(job_id)
         return public_job(job)
     except (Exception, asyncio.CancelledError):
         if source_path is not None:
@@ -1197,6 +1438,20 @@ async def create_job(
 
 
 def _reframe_worker(job_id: str, source: Path, source_filename: str, focus: str, output_name: str):
+    """Focused variants share the same capacity as full-video/converter jobs."""
+    try:
+        with processing_slot("reframe:" + job_id, kind="reframe",
+                             check_cancelled=lambda: require_link_running(job_id)):
+            _render_reframe(job_id, source, source_filename, focus, output_name)
+    except Exception:
+        remove_source(source)
+        with suppress(HTTPException):
+            update_job(job_id, reframe={"status": "failed", "file": output_name,
+                                       "focus": focus, "source_clip": source_filename,
+                                       "error": "The processor restarted before this edit began. Retry the focused version."})
+
+
+def _render_reframe(job_id: str, source: Path, source_filename: str, focus: str, output_name: str):
     """Non-destructive edit of an existing saved clip from its original footage."""
     folder = job_dir(job_id)
     out_dir = folder / "outputs"
@@ -1486,5 +1741,8 @@ def converter_page():
 
 
 converter = NamespacedConverter(protect_media)
+from workflow_routes import install_workflow_routes
+import sys
+install_workflow_routes(app, sys.modules[__name__])
 app.mount("/clipconvert", converter, name="clipconvert")
 app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")
