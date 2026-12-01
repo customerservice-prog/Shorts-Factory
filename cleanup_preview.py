@@ -6,6 +6,7 @@ entire video, or that previously obscured pixels were genuinely reconstructed.
 """
 from io import BytesIO
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,7 +55,7 @@ def preview_frame(frame_bytes, masks, logo=None, *, position="top_right",
 
     width,height=frame.size
     if masks or crop_top or crop_bottom:
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="shorts-preview-") as directory:
             before=Path(directory)/"before.png"
             after=Path(directory)/"processed.png"
             frame.save(before,format="PNG")
@@ -63,11 +64,17 @@ def preview_frame(frame_bytes, masks, logo=None, *, position="top_right",
             post=(f"crop=iw:trunc(ih*{(100-crop_top-crop_bottom)/200:.6f})*2:"
                   f"0:trunc(ih*{crop_top/200:.6f})*2") if crop_top or crop_bottom else "null"
             filters.append(f"[cleaned]{post}[outv]")
+            graph_path=Path(directory)/"preview.ffgraph"
             cmd=["ffmpeg","-hide_banner","-nostdin","-loglevel","error","-y",
                  "-i",str(before),"-filter_complex_threads","2",
-                 "-filter_complex",";".join(filters),"-map","[outv]",
+                 "-filter_complex_script",str(graph_path),"-map","[outv]",
                  "-frames:v","1","-update","1",str(after)]
             try:
+                # Large approved selections exceed the OS limit for a single
+                # argv entry. The graph shares the private masks' lifetime.
+                descriptor=os.open(graph_path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                with os.fdopen(descriptor,"w",encoding="utf-8") as script:
+                    script.write(";".join(filters))
                 subprocess.run(cmd,check=True,capture_output=True,timeout=30)
                 with Image.open(after) as edited:
                     frame=edited.convert("RGB")

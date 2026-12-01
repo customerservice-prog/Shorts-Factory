@@ -158,12 +158,19 @@ def _brand_full_video(source, destination, logo, *, position="top_right",
         current = "captioned"
     filters += [f"[{current}]format=yuv420p[outv]"]
     vf = ";".join(filters)
+    # A reviewed plan can exceed the OS limit for one command-line argument.
+    # Keep its graph beside the private repair masks until the encoder exits;
+    # brand_full_video's workspace context removes both on every exit path.
+    graph_path = Path(cleanup_workspace) / "render.ffgraph"
+    descriptor = os.open(graph_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as graph_file:
+        graph_file.write(vf)
     copy_audio = before["audio_codec"] == "aac" and (
         max_output_bytes is None or before["audio_bitrate"] > 0)
     command = [
         "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
         *inputs,
-        "-filter_complex_threads", "2", "-filter_complex", vf, "-map", "[outv]", "-map", "0:a:0?",
+        "-filter_complex_threads", "2", "-filter_complex_script", str(graph_path), "-map", "[outv]", "-map", "0:a:0?",
         "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
         "-c:v", "libx264", "-preset", os.getenv("BRAND_FFMPEG_PRESET", "veryfast"),
         "-crf", os.getenv("BRAND_FFMPEG_CRF", "20"),

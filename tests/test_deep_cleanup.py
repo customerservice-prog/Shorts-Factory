@@ -242,7 +242,9 @@ class DeepCleanupBoundaryTests(unittest.TestCase):
         repair_masks = []
 
         def fail_encoder(command, _duration, _progress):
-            graph = command[command.index("-filter_complex") + 1]
+            script = Path(command[command.index("-filter_complex_script") + 1])
+            self.assertTrue(script.is_file(), "The private graph must remain available during encoding")
+            graph = script.read_text(encoding="utf-8")
             repair_masks.extend(Path(path) for path in re.findall(r"removelogo=filename=([^,;]+)", graph))
             self.assertTrue(repair_masks, "Failure must occur after real bitmap generation")
             self.assertTrue(all(path.is_file() for path in repair_masks))
