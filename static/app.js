@@ -23,6 +23,10 @@
   let cleanupPreviewBusy = false;
   let currentPreview = null;
   let toastTimer = null;
+  let studioUnlocked = false;
+  let currentPage = window.location.pathname.replace(/\/$/, "") === "/convert" ? "convert" : "create";
+  let converterOpening = null;
+  let currentDownload = null;
 
   let renderedResultsKey = "";
   let renderedHistoryKey = "";
@@ -587,6 +591,14 @@
     })[status] || "Unknown";
   }
 
+  function clipAvailable(clip) {
+    return Boolean(clip && clip.available !== false && clip.downloaded !== true);
+  }
+
+  function availableExports(job) {
+    return (job?.clips || []).filter(clipAvailable).length;
+  }
+
   function renderProgress(job) {
     const panel = $("activePanel");
     if (!job || job.status === "completed") {
@@ -608,7 +620,7 @@
   function historyMarkup(job) {
     const date = new Date((job.created_at || 0) * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     const canDelete = !["queued", "analyzing", "rendering"].includes(job.status);
-    const first = (job.clips || [])[0];
+    const first = (job.clips || []).find(clipAvailable);
     const poster = first ? '<img class="history-poster" data-thumb-job="' + esc(job.id) +
       '" data-clip-thumb="' + esc(first.file) + '" alt="Video thumbnail" loading="lazy">' : '<span>▶</span>';
     const fullVideo = job.mode === "brand_only";
@@ -618,7 +630,7 @@
       ' · Full video' + (job.clip_length ? ' · ' + clock(job.clip_length) : '') :
       ' · ' + esc((job.clips || []).length || job.clip_count) +
       ' clips · ' + esc(job.clip_length) + 's target') + '</p></div>' +
-      '<span class="status-tag ' + esc(job.status) + '">' + esc(statusLabel(job.status, fullVideo)) +
+      '<span class="status-tag ' + esc(job.status) + '">' + esc(job.status === "completed" && !availableExports(job) ? "Saved on computer" : statusLabel(job.status, fullVideo)) +
       (fullVideo && job.status === "rendering" ? ' · ' + esc(job.progress || 0) + '%' : '') + '</span>' +
       '<button type="button" data-view="' + esc(job.id) + '">' + (job.status === "completed" ? "Open studio ↗" : "View status") + '</button>' +
       (canDelete ? '<button type="button" class="delete-btn" data-delete="' + esc(job.id) + '" aria-label="Delete project">×</button>' : "") +
@@ -626,7 +638,7 @@
   }
 
   function renderHistory() {
-    const fingerprint = jobs.map((j) => j.id + "/" + j.status + "/" + j.updated_at).join("|");
+    const fingerprint = jobs.map((j) => j.id + "/" + j.status + "/" + j.updated_at + "/" + availableExports(j)).join("|");
     if (fingerprint === renderedHistoryKey) return;
     renderedHistoryKey = fingerprint;
     const html = jobs.length ? jobs.map(historyMarkup).join("") :
@@ -643,6 +655,11 @@
     const startTime = clock(clip.start);
     const count = pad(index + 1);
     const captions = clip.captions ? "Captioned" : "No captions";
+    if (!clipAvailable(clip)) {
+      return '<article class="clip-card saved-clip"><div class="saved-clip-art" aria-hidden="true">✓</div><div class="clip-info">' +
+        '<div class="clip-number">SAVED TO YOUR COMPUTER</div><h3>' + esc(clip.title) + '</h3>' +
+        '<p>The server copy was removed after saving.</p></div></article>';
+    }
     return '<article class="clip-card" data-card="' + index + '">' +
       '<button type="button" class="clip-cover" data-select="' + index + '" aria-label="Preview short ' + count + '">' +
       '<span class="cover-placeholder">▣</span><img data-thumb-job="' + esc(job.id) + '" data-clip-thumb="' + esc(clip.file) +
@@ -660,6 +677,11 @@
   }
 
   function buildQueueItem(job, clip, index) {
+    if (!clipAvailable(clip)) {
+      return '<div class="queue-item saved-queue-item"><span class="saved-queue-icon" aria-hidden="true">✓</span>' +
+        '<span class="queue-text"><small>SAVED TO YOUR COMPUTER</small><strong>' + esc(clip.title) + '</strong>' +
+        '<em>Server copy removed</em></span></div>';
+    }
     return '<button type="button" class="queue-item" data-select="' + index +
       '" aria-label="Select short ' + pad(index + 1) + '">' +
       '<span class="queue-poster"><img data-thumb-job="' + esc(job.id) +
@@ -677,7 +699,7 @@
     }
     showingNewProject = false;
     const fingerprint = job.id + "/" + job.source_available + "/" +
-      (job.clips || []).map(c => c.file).join("|");
+      (job.clips || []).map(c => c.file + "/" + clipAvailable(c)).join("|");
     const previousFile = selectedJobId === job.id ? lastDisplayedClipFile : null;
     selectedJobId = job.id;
     if (renderedResultsKey === fingerprint && !$("results").classList.contains("hidden")) return;
@@ -700,6 +722,7 @@
       $("savedCleanState").textContent = "";
     }
     $("downloadAll").textContent = fullVideo ? "↓ Download full MP4" : "↓ Download all ZIP";
+    $("downloadAll").disabled = availableExports(job) === 0;
     $("resultsCount").textContent = (job.clips || []).length + (fullVideo ? " video" : " clips");
     $("stageQueueCount").textContent = (job.clips || []).length + (fullVideo ? " video" : " clips");
     $("resultsSource").textContent = job.filename;
@@ -720,6 +743,7 @@
       lastReframeSeen = job.id + "/" + job.reframe.file;
       toast("Your cleaner, reframed version is ready. The old clip is still available.");
     }
+    if (!clipAvailable(job.clips?.[nextIndex])) nextIndex = (job.clips || []).findIndex(clipAvailable);
     selectClip(Math.max(0, nextIndex), false);
     updateReframeStatus(job);
     $("activePanel").classList.add("hidden");
@@ -732,6 +756,13 @@
     selectedClipIndex = index;
     renderSelectedReview(job);
     const clip = job.clips[index];
+    const available = clipAvailable(clip);
+    $("stageDownload").disabled = !available;
+    $("stageCoverDownload").disabled = !available;
+    $("stagePlay").disabled = !available;
+    $("stagePlayWrap").classList.toggle("hidden", !available);
+    $("stageMedia").classList.toggle("saved-media", !available);
+    $("stageMedia").setAttribute("data-saved-message", available ? "" : "Saved to your computer · server copy removed");
     lastDisplayedClipFile = clip.file;
     const total = job.clips.length;
     $("stageNumber").textContent = (job.mode === "brand_only" ? "VIDEO " : "CLIP ") + pad(index + 1);
@@ -743,7 +774,7 @@
     $("featuredPoster").removeAttribute("src");
     $("stageBackdrop").removeAttribute("src");
     const currentJob = selectedJobId;
-    thumbnailUrl(job.id, clip.file).then(url => {
+    if (available) thumbnailUrl(job.id, clip.file).then(url => {
       if (currentJob !== selectedJobId || selectedClipIndex !== index) return;
       $("featuredPoster").src = url;
       $("stageBackdrop").src = url;
@@ -756,13 +787,13 @@
     document.querySelectorAll("[data-card]").forEach(card => {
       card.classList.toggle("selected", Number(card.dataset.card) === index);
     });
-    if (playNow) playSelectedClip();
+    if (playNow && available) playSelectedClip();
   }
 
   async function playSelectedClip() {
     const job = jobs.find(j => j.id === selectedJobId);
     const clip = job?.clips?.[selectedClipIndex];
-    if (!job || !clip) return;
+    if (!job || !clipAvailable(clip)) return;
     clearVideoPreview();
     const requestId = ++previewRequestNumber;
     $("stageLoading").classList.remove("hidden");
@@ -832,63 +863,175 @@
     return "/api/jobs/" + encodeURIComponent(jobId) + "/files/" + encodeURIComponent(filename);
   }
 
-  async function saveLargeVideo(job, clip, url) {
+  function downloadName(job, file) {
     const stem = text => String(text || "").replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
-    const name = job.mode === "brand_only" ?
-      (stem(job.filename.replace(/\.[^.]+$/, "")).slice(0, 85) || "video") + "_" +
-      (stem(job.channel_name).slice(0, 35) || "Branded") + ".mp4" : clip.file;
-    const handle = await window.showSaveFilePicker({
-      suggestedName: name,
-      types: [{description: "MP4 video", accept: {"video/mp4": [".mp4"]}}]
-    });
-    const output = await handle.createWritable();
-    const size = clip.technical.size_bytes;
-    const chunkSize = 16 * 1024 * 1024;
-    toast("Downloading MP4 · 0%");
-    try {
-      for (let start = 0; start < size; start += chunkSize) {
-        const end = Math.min(start + chunkSize, size);
-        const response = await api(url, {headers: {Range: "bytes=" + start + "-" + (end - 1)}});
-        const expectedRange = "bytes " + start + "-" + (end - 1) + "/" + size;
-        if (response.status !== 206 || response.headers.get("content-range") !== expectedRange) {
-          throw new Error("The export changed during download. Try again.");
-        }
-        const part = await response.arrayBuffer();
-        if (part.byteLength !== end - start) throw new Error("The download was interrupted. Try again.");
-        await output.write(part);
-        toast("Downloading MP4 · " + Math.floor(end * 100 / size) + "%");
-      }
-      await output.close();
-      toast("MP4 saved.");
-    } catch (error) {
-      await output.abort().catch(() => {});
-      throw error;
+    if (job?.mode === "brand_only" && /\.mp4$/i.test(file)) {
+      return (stem(String(job.filename || "video").replace(/\.[^.]+$/, "")).slice(0, 85) || "video") + "_" +
+        (stem(job.channel_name).slice(0, 35) || "Branded") + ".mp4";
+    }
+    return file;
+  }
+
+  function downloadIsBusy() {
+    return currentDownload && ["choosing", "preparing", "writing", "confirming"].includes(currentDownload.phase);
+  }
+
+  function showDownload(task, heading, message, progress = null) {
+    if (currentDownload !== task) return;
+    $("savePanel").classList.remove("hidden");
+    $("saveHeading").textContent = heading;
+    $("saveFilename").textContent = task.name;
+    $("saveMessage").textContent = message;
+    $("savePanel").classList.toggle("save-error", task.phase === "error");
+    $("saveProgress").hidden = progress === null;
+    if (progress !== null) $("saveProgress").value = progress;
+    $("saveClose").hidden = downloadIsBusy();
+    $("saveCancel").hidden = !["preparing", "writing"].includes(task.phase);
+    $("saveRetry").hidden = task.phase !== "error" || task.fileSaved;
+    $("saveNativeAgain").hidden = !task.native || !task.receipt || task.fileSaved || task.phase !== "awaiting-confirmation";
+    $("saveConfirm").hidden = !["awaiting-confirmation", "cleanup-needed"].includes(task.phase);
+    $("saveConfirm").textContent = task.fileSaved ? "Retry cleanup" : "I saved this file";
+    $("saveConfirm").disabled = false;
+    if (task.native && task.receipt) {
+      $("saveNativeAgain").href = task.receipt.download_url;
+      $("saveNativeAgain").download = task.name;
+    } else {
+      $("saveNativeAgain").removeAttribute("href");
     }
   }
 
-  async function download(jobId, file) {
+  async function finishSavedDownload(task) {
+    // Called only after the disk writer closes or the user explicitly confirms
+    // a native browser download. Starting a transfer never reaches this action.
+    task.phase = "confirming";
+    showDownload(task, "Saved to your computer", "Removing the saved server copy…", 100);
+    const response = await api(task.receipt.confirm_url, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"
+    });
+    const result = await response.json();
+    task.fileSaved = true;
+    task.phase = "done";
+    showDownload(task, "Saved to your computer", /\.zip$/i.test(task.file) ?
+      "The videos included in this ZIP were removed from the server." :
+      "This video's server copy was removed. Your saved file is on your computer.", 100);
+    renderedResultsKey = "";
+    renderedHistoryKey = "";
+    if (result.job) {
+      const index = jobs.findIndex(job => job.id === result.job.id);
+      if (index >= 0) jobs[index] = result.job;
+      renderHistory();
+      if (selectedJobId === result.job.id) renderResults(result.job);
+    }
+    await refreshJobs().catch(() => {});
+    return result;
+  }
+
+  async function confirmNativeDownload() {
+    const task = currentDownload;
+    if (!task?.receipt || !["awaiting-confirmation", "cleanup-needed"].includes(task.phase)) return;
+    // The button itself is the explicit confirmation for browsers that cannot
+    // expose their download completion. A server receipt still verifies transfer.
+    task.fileSaved = true;
     try {
-      const job = jobs.find(item => item.id === jobId);
-      const clip = job?.clips?.find(item => item.file === file);
-      const url = outputUrl(jobId, file);
-      if (clip?.technical?.size_bytes > 128 * 1024 * 1024 && typeof window.showSaveFilePicker === "function") {
+      await finishSavedDownload(task);
+    } catch (error) {
+      task.phase = "cleanup-needed";
+      showDownload(task, "Cleanup needs another try",
+        "Server cleanup was not confirmed. " + error.message + " Retry cleanup after the complete file is saved on your computer.");
+    }
+  }
+
+  async function startNativeDownload(task) {
+    task.native = true;
+    await api("/api/media-session", {method: "POST", signal: task.controller.signal});
+    if (task.controller.signal.aborted) throw new DOMException("Save canceled.", "AbortError");
+    task.phase = "awaiting-confirmation";
+    showDownload(task, "Check your Downloads folder",
+      "Open the saved file on your computer, then select “I saved this file” to remove its server copy. If the browser blocked it, choose Download again.");
+    const anchor = document.createElement("a");
+    anchor.href = task.receipt.download_url;
+    anchor.download = task.name;
+    anchor.hidden = true;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  async function download(jobId, file) {
+    if (downloadIsBusy()) {
+      toast("Finish or cancel the current save before starting another.");
+      $("savePanel").classList.remove("hidden");
+      return;
+    }
+    if (currentDownload && ["awaiting-confirmation", "cleanup-needed"].includes(currentDownload.phase)) {
+      toast("Confirm the previous save, or close its download status to keep that server copy.");
+      $("savePanel").classList.remove("hidden");
+      return;
+    }
+    const job = jobs.find(item => item.id === jobId);
+    const clip = job?.clips?.find(item => item.file === file);
+    if (clip && !clipAvailable(clip)) {
+      toast("This export was saved to your computer and its server copy was removed.");
+      return;
+    }
+    const task = {jobId, file, name: downloadName(job, file), phase: "choosing", fileSaved: false,
+      native: false, receipt: null, controller: new AbortController()};
+    currentDownload = task;
+    showDownload(task, "Choose where to save", "The server copy stays available until saving is confirmed.");
+    try {
+      let handle = null;
+      // Request the picker directly from the click, before any asynchronous
+      // network work, so Chrome and Edge retain their user gesture.
+      if (typeof window.showSaveFilePicker === "function") {
         try {
-          await saveLargeVideo(job, clip, url);
-          return;
+          const isZip = /\.zip$/i.test(file);
+          handle = await window.showSaveFilePicker({suggestedName: task.name,
+            types: [{description: isZip ? "ZIP archive" : "MP4 video",
+              accept: isZip ? {"application/zip": [".zip"]} : {"video/mp4": [".mp4"]}}]});
         } catch (error) {
-          if (error.name === "AbortError") return;
-          if (error.name !== "SecurityError") throw error;
+          if (error.name === "AbortError") throw error;
+          if (!["SecurityError", "NotAllowedError", "NotSupportedError"].includes(error.name)) throw error;
         }
       }
-      toast("Preparing your download...");
-      await api("/api/media-session", {method: "POST"});
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "";
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-    } catch (error) { toast("Download error: " + error.message); }
+      task.phase = "preparing";
+      showDownload(task, "Preparing your file", "Your server copy is being kept safe while the file is prepared.", 0);
+      task.receipt = await (await api("/api/jobs/" + encodeURIComponent(jobId) + "/downloads", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({filename: file}), signal: task.controller.signal
+      })).json();
+      if (!handle) {
+        await startNativeDownload(task);
+        return;
+      }
+      task.phase = "writing";
+      showDownload(task, "Saving your file", "Keep this tab open until the save finishes.", 0);
+      let lastPercent = -1;
+      const outcome = await window.StudioDownloads.saveToHandle({
+        handle, receipt: task.receipt, request: api, signal: task.controller.signal,
+        onProgress: (bytes, total) => {
+          const percent = Math.floor(bytes * 100 / total);
+          if (percent !== lastPercent) {
+            lastPercent = percent;
+            showDownload(task, "Saving your file · " + percent + "%", "Keep this tab open until the save finishes.", percent);
+          }
+        },
+        onSaved: () => { task.fileSaved = true; },
+        confirm: () => finishSavedDownload(task)
+      });
+      if (!outcome.confirmed) {
+        task.phase = "cleanup-needed";
+        showDownload(task, "Saved · cleanup needs another try",
+          "Your file is saved on your computer. Server cleanup was not confirmed. " + outcome.cleanupError.message, 100);
+      }
+    } catch (error) {
+      if (error.name === "AbortError") {
+        task.phase = "canceled";
+        showDownload(task, "Save canceled", "The server copy is still available. Choose Download when you are ready.");
+      } else {
+        task.phase = "error";
+        showDownload(task, "The file was not saved", error.message + " The server copy has been kept so you can try again.");
+      }
+    }
   }
 
   async function preview(jobId, file) {
@@ -1648,14 +1791,59 @@
     $("refreshBtn").addEventListener("click", () => refreshJobs().catch((e) => toast(e.message)));
     $("navCreate").addEventListener("click", openEditor);
     $("navLibrary").addEventListener("click", () => showPage("library"));
+    $("navConvert").addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      showPage("convert");
+    });
+    $("converterBack").addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openEditor();
+    });
+    $("saveCancel").addEventListener("click", () => currentDownload?.controller.abort());
+    $("saveConfirm").addEventListener("click", confirmNativeDownload);
+    $("saveRetry").addEventListener("click", () => {
+      const task = currentDownload;
+      if (task && task.phase === "error" && !task.fileSaved) {
+        currentDownload = null;
+        download(task.jobId, task.file);
+      }
+    });
+    $("saveClose").addEventListener("click", () => {
+      if (downloadIsBusy()) return;
+      currentDownload = null;
+      $("savePanel").classList.add("hidden");
+    });
+    window.addEventListener("popstate", () => {
+      showPage(window.location.pathname.replace(/\/$/, "") === "/convert" ? "convert" : "create", false, false);
+    });
+    window.addEventListener("message", (event) => {
+      const frame = $("converterFrame");
+      if (event.origin !== window.location.origin || event.source !== frame.contentWindow ||
+          event.data?.type !== "clipconvert:resize") return;
+      const requested = Number(event.data.height);
+      if (!Number.isFinite(requested)) return;
+      const height = Math.max(400, Math.min(30000, Math.ceil(requested)));
+      if (Number.parseInt(frame.style.height, 10) !== height) frame.style.height = height + "px";
+    });
+    window.addEventListener("beforeunload", (event) => {
+      if (currentDownload?.phase === "writing") {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
     $("authForm").addEventListener("submit", async (event) => {
       event.preventDefault();
       accessKey = $("accessPassword").value;
       $("authError").textContent = "";
       try {
         await refreshJobs();
+        await api("/api/media-session", {method: "POST"});
+        studioUnlocked = true;
         $("authModal").classList.add("hidden");
         $("accessPassword").value = "";
+        if (currentPage === "convert") await openConverter();
       } catch (error) {
         $("authError").textContent = error.message;
         accessKey = "";
@@ -1663,14 +1851,54 @@
     });
   }
 
-  function showPage(page, shouldScroll = true) {
+  async function openConverter() {
+    if (!studioUnlocked) {
+      $("converterState").textContent = "Unlock your studio to open ClipConvert.";
+      $("authModal").classList.remove("hidden");
+      return;
+    }
+    if (converterOpening) return converterOpening;
+    converterOpening = (async () => {
+      const frame = $("converterFrame");
+      try {
+        await api("/api/media-session", {method: "POST"});
+        if (frame.getAttribute("src")) return;
+        $("converterState").textContent = "Opening ClipConvert…";
+        $("converterState").classList.remove("hidden");
+        frame.addEventListener("load", () => {
+          $("converterState").classList.add("hidden");
+          frame.classList.remove("hidden");
+        }, {once: true});
+        frame.src = "/clipconvert/?embedded=1";
+      } catch (error) {
+        $("converterState").textContent = "Unable to open ClipConvert. " + error.message + " Select ClipConvert again to retry.";
+        $("converterState").classList.remove("hidden");
+      }
+    })();
+    try { await converterOpening; }
+    finally { converterOpening = null; }
+  }
+
+  function showPage(page, shouldScroll = true, updateAddress = true) {
+    currentPage = page;
     const createPage = page === "create";
+    const convertPage = page === "convert";
     $("pageCreate").classList.toggle("hidden", !createPage);
-    $("pageLibrary").classList.toggle("hidden", createPage);
+    $("pageLibrary").classList.toggle("hidden", page !== "library");
+    $("pageConvert").classList.toggle("hidden", !convertPage);
     $("navCreate").classList.toggle("active", createPage);
-    $("navLibrary").classList.toggle("active", !createPage);
-    $("pageCrumb").textContent = createPage ?
+    $("navLibrary").classList.toggle("active", page === "library");
+    $("navConvert").classList.toggle("active", convertPage);
+    if (convertPage) $("navConvert").setAttribute("aria-current", "page");
+    else $("navConvert").removeAttribute("aria-current");
+    $("pageCrumb").textContent = convertPage ? "CLIPCONVERT" : createPage ?
       (showingNewProject ? "NEW PROJECT" : "PROJECT RESULTS") : "MY EXPORTS";
+    if (updateAddress) {
+      const path = convertPage ? "/convert" : "/";
+      if (window.location.pathname !== path) window.history.pushState({page}, "", path);
+    }
+    if (!createPage) $("featuredVideo").pause();
+    if (convertPage && studioUnlocked) void openConverter();
     if (shouldScroll) window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -1678,6 +1906,7 @@
     setupUploads();
     setupBrandOnly();
     setupActions();
+    showPage(currentPage, false, false);
     try {
       const response = await fetch("/api/config", { cache: "no-store" });
       if (!response.ok) throw new Error("Cannot connect to the processing server.");
@@ -1694,6 +1923,9 @@
         $("systemState").textContent = "Private workspace";
       } else {
         await refreshJobs();
+        await api("/api/media-session", {method: "POST"});
+        studioUnlocked = true;
+        if (currentPage === "convert") await openConverter();
       }
       setInterval(() => { if (!config?.needs_setup && (!config?.protected || accessKey)) refreshJobs().catch(() => {}); }, 3500);
     } catch (error) {

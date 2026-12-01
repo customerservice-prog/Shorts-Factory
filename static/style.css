@@ -553,3 +553,59 @@ padding:9px 12px;background:#1e2227;color:#ebd5b6;margin:10px 0}
  .cleanup-comparison{grid-template-columns:1fr}
  .cleanup-comparison img{max-height:460px}
 }
+
+/* ClipConvert lives alongside the studio, inside the same private workspace. */
+.converter-page{max-width:1500px;padding-top:34px}
+.converter-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin-bottom:25px}
+.converter-heading h1{font-size:clamp(32px,4vw,53px);line-height:1.1;letter-spacing:-1.8px;margin:12px 0}
+.converter-heading h1 span{color:var(--lime)}
+.converter-heading p{color:#a9b8c6;max-width:650px;line-height:1.75;font-size:13px;margin:0}
+.converter-back{flex-shrink:0;border:1px solid #435340;border-radius:9px;padding:12px 14px;
+ color:#d4e6c4;font-size:11px;font-weight:800;background:#1a261d;margin-top:20px}
+.converter-back:hover{background:#2a3c26;border-color:var(--lime)}
+.converter-frame{display:block;width:100%;height:1120px;min-height:400px;border:1px solid #334349;
+ border-radius:17px;background:#080f1d;box-shadow:0 14px 45px #0004}
+.converter-state{padding:30px;border:1px solid #33403f;border-radius:15px;background:#121d24;
+ color:#b9cbd0;font-size:13px;line-height:1.8}
+.nav-link:focus-visible,.converter-back:focus-visible,.save-actions a:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
+
+/* A save remains recoverable until the disk write or explicit confirmation. */
+.save-panel{position:fixed;right:24px;bottom:22px;z-index:35;width:min(430px,calc(100vw - 32px));
+ max-height:calc(100dvh - 44px);overflow:auto;background:linear-gradient(145deg,#1b2826,#121b25 68%);
+ border:1px solid #566b50;border-radius:17px;padding:24px;box-shadow:0 20px 80px #000a}
+.save-panel .eyebrow{font-size:9px;letter-spacing:1.7px;padding-right:30px}
+.save-panel h2{font-size:20px;letter-spacing:-.4px;line-height:1.3;margin:10px 0 8px;padding-right:18px}
+.save-filename{font-size:12px;font-weight:750;line-height:1.6;color:#d9e7dd;overflow-wrap:anywhere;margin:0 0 10px}
+.save-message{font-size:12px;line-height:1.75;color:#b4c5cc;margin:0 0 16px;overflow-wrap:anywhere}
+.save-panel progress{display:block;width:100%;height:8px;border:0;border-radius:99px;overflow:hidden;
+ background:#34423e;accent-color:var(--lime);margin:15px 0 20px}
+.save-panel progress::-webkit-progress-bar{background:#34423e;border-radius:99px}
+.save-panel progress::-webkit-progress-value{background:linear-gradient(90deg,#c5fa5b,#65d7ae);border-radius:99px}
+.save-panel progress::-moz-progress-bar{background:#c5fa5b;border-radius:99px}
+.save-close{position:absolute;right:13px;top:13px;width:30px;height:30px;display:grid;place-items:center;
+ color:#b0c1c6;background:#263330;border:1px solid #44564e;border-radius:8px;font-size:20px}
+.save-actions{display:flex;gap:8px;flex-wrap:wrap}
+.save-actions button,.save-actions a{display:inline-flex;align-items:center;justify-content:center;min-height:41px;
+ border-radius:8px;padding:10px 13px;background:#273630;border:1px solid #4e6551;
+ color:#e3efdf;font-size:12px;font-weight:850;line-height:1.4;text-align:center}
+.save-actions .save-confirm{background:var(--lime);border-color:var(--lime);color:#15230f;flex:1}
+.save-panel.save-error{border-color:#805e48}
+.save-panel.save-error h2{color:#ffd1a7}
+.save-panel [hidden]{display:none!important}
+.saved-clip-art{height:160px;display:grid;place-items:center;background:linear-gradient(145deg,#203027,#121b23);
+ font-size:46px;color:var(--lime)}
+.saved-clip .clip-info p{color:#a7b7be;line-height:1.7;font-size:11px;margin-bottom:2px}
+.saved-queue-item{opacity:.75;cursor:default}
+.saved-queue-icon{width:44px;height:56px;flex-shrink:0;display:grid;place-items:center;color:var(--lime);
+ background:#26372b;border-radius:6px;font-size:21px}
+.stage-media.saved-media .featured-poster,.stage-media.saved-media .stage-backdrop{display:none}
+.stage-media.saved-media::after{content:attr(data-saved-message);position:absolute;inset:0;display:grid;
+ place-items:center;color:#c2d4c5;font-size:14px;line-height:1.8;padding:40px;text-align:center;
+ background:radial-gradient(circle at center,#2b402c,#111a23 75%)}
+@media(max-width:750px){
+ .converter-heading{flex-direction:column;gap:6px}.converter-back{margin-top:3px}
+ .converter-heading h1{font-size:36px}.converter-frame{height:1200px;border-radius:12px}
+ .converter-page{padding-left:12px;padding-right:12px}.converter-heading{padding:0 6px}
+ .save-panel{right:12px;bottom:12px;width:calc(100vw - 24px);padding:21px}
+ .save-actions button,.save-actions a{flex:1;min-width:105px}
+}
