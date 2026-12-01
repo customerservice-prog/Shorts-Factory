@@ -101,6 +101,28 @@ def processing_signature(job):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def reset_source_edits(job, supplied=()):
+    """Forget decisions about unavailable footage while keeping channel style.
+
+    Explicitly supplied masks/cues are proposals for the new source, not proof
+    that those edits have already been reviewed on that source.
+    """
+    for key in ("source_duration", "source_original_duration", "source_resolution",
+                "source_width", "source_height", "source_title", "source_scan",
+                "cleanup_scan", "cleanup_regions_applied", "cleanup_review"):
+        job.pop(key, None)
+    job.update(cleanup_selection_reviewed=False, render_requested=False, review_approved=False)
+    if "cleanup_regions" not in supplied:
+        job["cleanup_regions"] = []
+    if "caption_cues" not in supplied:
+        for key in ("caption_cues", "captions_edited", "caption_language", "caption_count", "transcript"):
+            job.pop(key, None)
+    if (("cleanup_regions" in supplied and job.get("cleanup_regions")) or
+            ("caption_cues" in supplied and job.get("caption_cues"))):
+        job["review_before_render"] = True
+    return job
+
+
 def checkpoint_read(folder, name, signature):
     data = read_json(Path(folder) / ".work" / (name + ".json"), {})
     return data.get("result") if data.get("signature") == signature else None
@@ -116,7 +138,9 @@ def render_signature(settings_signature, masks, files):
     # more masks, or previously unavailable speech recognition can recover.
     fingerprints = [hashlib.sha256(Path(path).read_bytes()).hexdigest() if path and Path(path).is_file() else None
                     for path in files]
-    return hashlib.sha256(json.dumps({"version": 2, "settings": settings_signature,
+    from cleanup_render import CLEANUP_RENDER_REVISION
+    return hashlib.sha256(json.dumps({"version": 3, "cleanup_renderer": CLEANUP_RENDER_REVISION,
+        "settings": settings_signature,
         "masks": masks, "files": fingerprints}, sort_keys=True).encode()).hexdigest()
 
 

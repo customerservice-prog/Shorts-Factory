@@ -19,7 +19,7 @@ from processing_capacity import capacity_status
 
 
 BOOL_FIELDS = {"logo_already_embedded", "follow_banner", "keep_existing_text", "preserve_existing_subtitles",
-               "remove_old_logos", "auto_cleanup", "cleanup_authorized", "review_before_render", "rights_acknowledged", "cleanup_selection_reviewed"}
+               "remove_old_logos", "auto_cleanup", "cleanup_authorized", "review_before_render", "rights_acknowledged"}
 INT_FIELDS = {"logo_size", "logo_opacity", "crop_top", "crop_bottom"}
 TEXT_FIELDS = {"brand_id", "logo_position", "subtitle_mode", "subtitle_style", "cleanup_mode", "caption_vocabulary",
                "performance_permission", "release_reference", "rights", "audio_rights", "originality"}
@@ -89,16 +89,21 @@ def install_workflow_routes(app, studio):
             raise HTTPException(409, "Wait for this video's current processing step to finish.")
         return job
 
-    async def clone_job(original, form):
-        record = settings_update(studio, original, form)
+    async def clone_job(original, form, *, reviewed_plan=False):
+        video = form.get("video")
+        upload_id = form.get("upload_id")
+        replacement = (video is not None and hasattr(video, "filename")) or bool(upload_id)
+        # Do not validate new captions against the previous video's duration,
+        # or let a replacement inherit its approved masks and transcript.
+        context = deepcopy(original)
+        if replacement or studio.durable_source(original) is None:
+            workflow.reset_source_edits(context)
+        record = settings_update(studio, context, form)
         job_id = uuid.uuid4().hex[:20]
         folder = studio.job_dir(job_id)
         folder.mkdir(mode=0o700)
         source = None
         try:
-            video = form.get("video")
-            upload_id = form.get("upload_id")
-            replacement = (video is not None and hasattr(video, "filename")) or bool(upload_id)
             if replacement:
                 with studio.input_copy_capacity(studio.incoming_video_size(video, upload_id)):
                     filename, source = await studio.full_video_source(video if hasattr(video, "filename") else None, upload_id)
@@ -106,12 +111,6 @@ def install_workflow_routes(app, studio):
                         lambda: studio.persist_source(job_id, source, allocation_held=True))
                 record.update(filename=filename, source_type="upload")
                 record.pop("source_url", None)
-                for key in ("source_duration", "source_original_duration", "source_resolution", "source_width", "source_height"):
-                    record.pop(key, None)
-                if "caption_cues" not in form:
-                    record.pop("caption_cues", None)
-                    record.pop("captions_edited", None)
-                    record.pop("caption_language", None)
             else:
                 with studio.LOCK:
                     available = studio.durable_source(studio.read_job(original["id"]))
@@ -128,6 +127,17 @@ def install_workflow_routes(app, studio):
                                 shutil.copy2(available, source)
                     elif not record.get("source_url"):
                         raise HTTPException(409, "Choose the original video to retry this saved upload.")
+            retained_source = source is not None and not replacement
+            if not retained_source:
+                workflow.reset_source_edits(record, form)
+            elif reviewed_plan:
+                record["cleanup_selection_reviewed"] = True
+            elif ("cleanup_regions" in form and
+                  record.get("cleanup_regions", []) != original.get("cleanup_regions", [])):
+                # A generic retry may propose edits, but only the review
+                # action can approve a newly selected cleanup plan.
+                record["cleanup_selection_reviewed"] = False
+                record["review_before_render"] = True
             brand = studio.brand_path(record.get("brand_id", "bajo-mundo"))
             if brand is None:
                 raise HTTPException(400, "Choose a channel logo.")
@@ -145,7 +155,7 @@ def install_workflow_routes(app, studio):
                           render_requested=False, retryable=True, clips=[], review=None, warnings=[], zip_file=None,
                           review_approved=False, rights_acknowledged=True)
             old_captions = workflow.read_json(studio.job_dir(original["id"]) / "captions.json", {})
-            if old_captions and not replacement and "caption_cues" not in form and record.get("subtitle_mode") == "auto":
+            if old_captions and retained_source and "caption_cues" not in form and record.get("subtitle_mode") == "auto":
                 record.update(caption_cues=old_captions.get("cues", []), captions_edited=True,
                               caption_language=old_captions.get("language", ""))
             studio.save_job(record)
@@ -218,7 +228,7 @@ def install_workflow_routes(app, studio):
         if original is None:
             changes = dict(form)
             changes["review_before_render"] = "false"
-            return await clone_job(editable_job(job_id), changes)
+            return await clone_job(editable_job(job_id), changes, reviewed_plan="cleanup_regions" in form)
         studio.enqueue_job(job_id)
         return studio.public_job(record)
 

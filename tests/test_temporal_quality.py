@@ -1,3 +1,4 @@
+import copy
 import io
 import shutil
 import subprocess
@@ -88,8 +89,8 @@ class TemporalGeometryTests(unittest.TestCase):
             graph = ";".join(cleanup_filter_graph(masks, 1920, 1080, directory))
         self.assertEqual(graph.count("removelogo="), 1)
         self.assertIn("removelogo=", graph)
-        self.assertEqual(graph.count(":enable='gte(t,0.000)*lt(t,3600.000)'"), 2,
-                         "Both expensive repair and final overlay must respect the active interval")
+        self.assertEqual(graph.count(":enable='gte(t,0.000)*lt(t,3600.000)'"), 3,
+                         "Bitmap repair, directional repair and final overlay must respect the active interval")
 
     def test_intermittent_positions_keep_absent_samples_unmodified(self):
         item = {"x": 4, "y": 5, "w": 12, "h": 10, "frames": {1, 2, 4},
@@ -164,6 +165,151 @@ class TemporalGeometryTests(unittest.TestCase):
             self.assertLess(found[0]["x"], 6)
             self.assertGreater(found[0]["y"], 70)
             self.assertGreaterEqual(found[0]["evidence_frames"], 2)
+
+
+class ReviewedCleanupPlanTests(unittest.TestCase):
+    """Plan review resolves old decisions, never fresh output evidence."""
+
+    def setUp(self):
+        self.source, self.output = Path("review-source.mp4"), Path("review-output.mp4")
+        self.scan = {
+            "analysis_complete": True, "ocr_available": True,
+            "remove_text": True, "remove_graphics": True, "unapplied_region_count": 3,
+            "review_candidates": [{"x": 70, "y": 10, "w": 12, "h": 10,
+                                   "start": .8, "end": 2.4, "confidence": 82}],
+        }
+
+    @staticmethod
+    def plain_frame(_source, _stamp, target, _size):
+        Image.new("RGB", (320, 240), "navy").save(target)
+
+    def review(self, *, masks=(), scan=None, reviewed=True, frame=None, words=None,
+               graphics=None, **options):
+        if reviewed is not None:
+            options["cleanup_selection_reviewed"] = reviewed
+        with patch("quality_review._sample_frame", side_effect=frame or self.plain_frame) as sampled, \
+                patch("quality_review._word_observations", side_effect=words or (lambda _path: [])) as ocr, \
+                patch("quality_review.persistent_graphic_regions", side_effect=graphics or
+                      (lambda _paths, _times: ([], []))) as graphic_scan:
+            result = review_rendered_video(self.source, self.output, duration=4,
+                cleanup_regions=list(masks), source_scan=self.scan if scan is None else scan, **options)
+        return result, sampled, ocr, graphic_scan
+
+    @staticmethod
+    def codes(result):
+        return {finding["code"] for finding in result["findings"]}
+
+    def test_explicit_empty_selection_resolves_source_plan_without_disabling_output_checks(self):
+        original = copy.deepcopy(self.scan)
+        result, sampled, ocr, graphics = self.review()
+        self.assertEqual(result["status"], "passed", result)
+        self.assertFalse(result["visual_certified"])
+        self.assertGreaterEqual(len(result["checked_times"]), 5)
+        self.assertIn(1.6, result["checked_times"], "Rejected candidates still receive output samples")
+        self.assertEqual(sampled.call_count, 2 * len(result["checked_times"]))
+        self.assertEqual(ocr.call_count, 2 * len(result["checked_times"]))
+        graphics.assert_called_once()
+        self.assertEqual(self.scan, original, "Resolved provenance remains available for later inspection")
+
+    def test_selected_timed_regions_resolve_old_candidates_and_repair_limit(self):
+        masks = [{"x": 5, "y": 6, "w": 15, "h": 15, "start": 1, "end": 2},
+                 {"x": 78, "y": 8, "w": 12, "h": 12, "start": 2.5, "end": 3}]
+        original = copy.deepcopy(masks)
+
+        def frame(path, stamp, target, _size):
+            image = Image.new("RGB", (320, 240), "navy")
+            if path == self.source:
+                draw = ImageDraw.Draw(image)
+                for box in masks:
+                    if box["start"] <= stamp < box["end"]:
+                        x, y = round(box["x"] * 3.2) + 2, round(box["y"] * 2.4) + 2
+                        draw.rectangle((x, y, x + 22, y + 15), fill="red")
+                        draw.line((x + 10, y + 2, x + 10, y + 12), fill="white", width=3)
+            image.save(target)
+
+        result, *_ = self.review(masks=masks, frame=frame)
+        self.assertEqual(result["status"], "passed", result)
+        self.assertTrue({1.5, 2.75}.issubset(result["checked_times"]))
+        self.assertEqual(masks, original)
+
+    def test_unreviewed_selection_keeps_source_candidates_and_repair_limit(self):
+        for reviewed in (None, False):
+            with self.subTest(reviewed=reviewed):
+                result, *_ = self.review(reviewed=reviewed)
+                self.assertEqual(result["status"], "needs_review")
+                self.assertEqual(self.codes(result), {"repair_limit", "uncertain_source_graphic"})
+
+    def test_reviewed_selection_still_flags_actual_old_graphic(self):
+        region = {"x": 5, "y": 6, "w": 15, "h": 15, "start": 1, "end": 2}
+
+        def frame(_path, stamp, target, _size):
+            image = Image.new("RGB", (320, 240), "navy")
+            if 1 <= stamp < 2:
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((18, 18, 56, 43), fill="red")
+                draw.line((30, 20, 30, 40), fill="white", width=4)
+            image.save(target)
+
+        result, *_ = self.review(masks=[region], frame=frame)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIn("old_graphic_remains", self.codes(result))
+        self.assertNotIn("repair_limit", self.codes(result))
+
+    def test_reviewed_empty_selection_still_flags_fresh_output_text_and_graphics(self):
+        word = {"text": "oldbrand", "x": 4, "y": 5, "w": 18, "h": 8}
+        # A source candidate was rejected. Independent output evidence at the
+        # same position must still be reportable; selection is not certification.
+        graphic = {**self.scan["review_candidates"][0], "frames": {0, 1, 2}}
+        result, *_ = self.review(words=lambda _path: [word],
+                                graphics=lambda _paths, _times: ([graphic], []))
+        self.assertEqual(result["status"], "needs_review")
+        self.assertTrue({"possible_remaining_text", "possible_remaining_graphic"}.issubset(self.codes(result)))
+        self.assertNotIn("uncertain_source_graphic", self.codes(result))
+
+    def test_reviewed_selection_still_flags_picture_damage_and_large_blur(self):
+        def changed_picture(path, _stamp, target, _size):
+            Image.new("RGB", (320, 240), "navy" if path == self.source else "white").save(target)
+
+        result, *_ = self.review(frame=changed_picture)
+        self.assertIn("unexpected_picture_change", self.codes(result))
+
+        region = {"x": 10, "y": 10, "w": 30, "h": 20}
+        def blurred_area(path, _stamp, target, _size):
+            image = Image.new("RGB", (320, 240), "navy")
+            if path == self.source:
+                draw = ImageDraw.Draw(image)
+                for y in range(24, 72, 2):
+                    for x in range(32, 128, 2):
+                        draw.rectangle((x, y, x + 1, y + 1),
+                                       fill="white" if (x + y) % 4 == 0 else "black")
+            image.save(target)
+
+        result, *_ = self.review(masks=[region], frame=blurred_area)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIn("large_repair_blur", self.codes(result))
+
+    def test_reviewed_selection_does_not_hide_unavailable_or_incomplete_checks(self):
+        def broken_frame(*_args):
+            raise OSError("Output frame cannot be read")
+
+        result, *_ = self.review(frame=broken_frame)
+        self.assertTrue({"unreadable_review_frame", "review_unavailable"}.issubset(self.codes(result)))
+
+        def broken_ocr(_path):
+            raise FileNotFoundError("OCR unavailable")
+
+        result, *_ = self.review(words=broken_ocr)
+        self.assertIn("review_ocr_unavailable", self.codes(result))
+
+        with patch("quality_review.time.monotonic", side_effect=[0, 2]):
+            result, *_ = self.review(time_budget=1)
+        self.assertIn("review_incomplete", self.codes(result))
+        self.assertEqual(result["status"], "needs_review")
+
+        result, *_ = self.review(scan={**self.scan, "ocr_available": False,
+                                      "analysis_complete": False, "scan_budget_exhausted": True})
+        self.assertTrue({"analysis_unavailable", "analysis_incomplete"}.issubset(self.codes(result)))
+        self.assertNotIn("repair_limit", self.codes(result))
 
 
 @unittest.skipUnless(all(shutil.which(name) for name in ("ffmpeg", "ffprobe", "tesseract")),
