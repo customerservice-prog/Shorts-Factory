@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from overlay_cleanup import delogo_filters
+from cleanup_render import cleanup_filter_graph
 
 POSITIONS = ("top_right", "top_left", "bottom_right", "bottom_left")
 LONG_VIDEO_SECONDS = 15 * 60
@@ -75,7 +75,23 @@ def run_brand_encoder(command, duration, progress):
 def brand_full_video(source, destination, logo, *, position="top_right",
                      crop_top=0, crop_bottom=0, logo_size=30, logo_opacity=100,
                      subtitle_file=None, follow_banner=None, cleanup_regions=None,
+                     cleanup_mode="deep",
                      max_output_bytes=None, progress=None):
+    """Repair old graphics first, then brand the complete original timeline."""
+    with tempfile.TemporaryDirectory(prefix="shorts-cleanup-") as scratch:
+        return _brand_full_video(source, destination, logo, position=position,
+            crop_top=crop_top, crop_bottom=crop_bottom, logo_size=logo_size,
+            logo_opacity=logo_opacity, subtitle_file=subtitle_file,
+            follow_banner=follow_banner, cleanup_regions=cleanup_regions,
+            cleanup_mode=cleanup_mode, cleanup_workspace=Path(scratch),
+            max_output_bytes=max_output_bytes, progress=progress)
+
+
+def _brand_full_video(source, destination, logo, *, position="top_right",
+                      crop_top=0, crop_bottom=0, logo_size=30, logo_opacity=100,
+                      subtitle_file=None, follow_banner=None, cleanup_regions=None,
+                      cleanup_mode="deep", cleanup_workspace,
+                      max_output_bytes=None, progress=None):
     """Preserve the source's complete timeline, audio and native frame geometry.
 
     Optional edge crops remove portions of the picture, not the duration.
@@ -114,11 +130,10 @@ def brand_full_video(source, destination, logo, *, position="top_right",
         # Crop after decoding; keep the video and audio timelines untouched.
         crop_filter = (f"crop=iw:trunc(ih*{(100-crop_top-crop_bottom)/200:.6f})*2:"
                        f"0:trunc(ih*{crop_top/200:.6f})*2,")
-    removal = delogo_filters(cleanup_regions or [], before["width"], before["height"])
-    prefix = ",".join(removal + ([crop_filter.rstrip(",")] if crop_filter else []))
-    if prefix:
-        prefix += ","
-    filters = [f"[0:v]{prefix}scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[base]"]
+    filters = cleanup_filter_graph(cleanup_regions or [], before["width"], before["height"],
+        cleanup_workspace, mode=cleanup_mode, output_label="old_graphics_removed")
+    filters += [f"[old_graphics_removed]{crop_filter}"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[base]"]
     current = "base"
     inputs = ["-i", str(source)]
     next_input = 1
@@ -143,6 +158,8 @@ def brand_full_video(source, destination, logo, *, position="top_right",
         current = "captioned"
     filters += [f"[{current}]format=yuv420p[outv]"]
     vf = ";".join(filters)
+    copy_audio = before["audio_codec"] == "aac" and (
+        max_output_bytes is None or before["audio_bitrate"] > 0)
     command = [
         "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
         *inputs,
@@ -151,10 +168,15 @@ def brand_full_video(source, destination, logo, *, position="top_right",
         "-c:v", "libx264", "-preset", os.getenv("BRAND_FFMPEG_PRESET", "veryfast"),
         "-crf", os.getenv("BRAND_FFMPEG_CRF", "20"),
         "-pix_fmt", "yuv420p", "-threads", "2",
-        "-c:a", "copy" if before["audio_codec"] == "aac" else "aac",
+        "-c:a", "copy" if copy_audio else "aac",
     ]
     if max_output_bytes is not None:
-        audio_budget = max(before["audio_bitrate"], 256_000) if before["has_audio"] else 0
+        # MKV often omits AAC bitrate metadata. Copying that stream, or leaving
+        # the AAC encoder's multichannel default unconstrained, can exceed the
+        # space reserved for sound and truncate a long export at its size cap.
+        audio_budget = (before["audio_bitrate"] if copy_audio else 256_000) if before["has_audio"] else 0
+        if before["has_audio"] and not copy_audio:
+            command += ["-b:a", "256k"]
         video_budget = int((max_output_bytes * 7.6 / before["duration"] - audio_budget) / 1000)
         if video_budget < 500:
             raise ValueError("Download and remove finished exports to free space for a new MP4.")
@@ -185,6 +207,9 @@ def brand_full_video(source, destination, logo, *, position="top_right",
             "full_length": True, "captions_added": subtitle_file is not None,
             "follow_banner": follow_banner is not None,
             "cleanup_region_count": len(cleanup_regions or []),
+            "cleanup_mode": cleanup_mode,
+            "cleanup_method": ("context_patch_repair" if cleanup_mode == "deep" else
+                               "rectangle_interpolation") if cleanup_regions else "none",
             "cleanup_verified_visual": False,
             "logo_added": logo is not None, "logo_size": logo_size if logo else 0,
             "logo_opacity": logo_opacity if logo else 0,

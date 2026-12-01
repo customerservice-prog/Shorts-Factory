@@ -77,6 +77,39 @@ class FullLengthBrandingTests(unittest.TestCase):
         self.assertTrue(result["full_length"])
         self.assertTrue(result["audio"])
 
+    def test_budgeted_unknown_bitrate_surround_aac_uses_explicit_audio_budget(self):
+        source = Path(self.tmp.name) / "surround.mkv"
+        # Separate noise channels keep the AAC bitrate high; copying mono into
+        # six channels compresses too easily to expose the original defect.
+        audio = ";".join(f"anoisesrc=d=4:r=48000:seed={index + 1}[a{index}]"
+                         for index in range(6)) + ";" + "".join(
+                             f"[a{index}]" for index in range(6)) + "amerge=inputs=6"
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=blue:s=320x192:r=2:d=4",
+            "-f", "lavfi", "-i", audio, "-c:v", "libx264", "-threads", "1",
+            "-c:a", "aac", "-b:a", "512k", "-shortest", str(source)
+        ], check=True, capture_output=True, timeout=30)
+        before = probe_media(source)
+        self.assertEqual(before["audio_codec"], "aac")
+        self.assertEqual(before["audio_bitrate"], 0, "MKV must exercise unknown bitrate handling")
+        limit = 1024 * 1024
+        result = brand_full_video(source, self.target, self.logo, max_output_bytes=limit)
+        after = probe_media(self.target)
+        self.assertTrue(result["full_length"])
+        self.assertTrue(after["has_audio"])
+        self.assertEqual(after["audio_codec"], "aac")
+        self.assertAlmostEqual(before["duration"], after["duration"], delta=.4)
+        self.assertGreater(after["audio_bitrate"], 0)
+        self.assertLessEqual(after["audio_bitrate"], 256_000 * 1.15,
+                             "Unknown AAC must be re-encoded within the declared audio budget")
+        self.assertLessEqual(self.target.stat().st_size, limit)
+        streams = json.loads(subprocess.run([
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=channels", "-of", "json", str(self.target)
+        ], check=True, capture_output=True, text=True, timeout=15).stdout)
+        self.assertEqual(streams["streams"][0]["channels"], 6)
+
 
     def test_original_logo_plus_spanish_show_overlay_keeps_timeline(self):
         from show_style import create_follow_banner, create_subtitle_file

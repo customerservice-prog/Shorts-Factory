@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .durable import StateStore, database_path
 from .config import getenv as _env
+from .source_planning import apply_plan, check_download_space, plan_source, positive, verify_complete_media
 
 ROOT=Path(__file__).resolve().parent
 MEDIA=Path(_env("MEDIA_DIR","/tmp/converter-media")); MEDIA.mkdir(parents=True,exist_ok=True)
@@ -901,6 +902,8 @@ def convert(jid,vid,fmt,quality):
                error=None,error_code=None,retryable=True)
         opts={"source_address":"::" if _env("PREFER_IPV6")=="1" else "0.0.0.0","js_runtimes":{"node":{}},"quiet":True,"no_warnings":True,"noplaylist":True,"ignoreerrors":False,
               "cachedir":False,"socket_timeout":20,"retries":2,"fragment_retries":2,
+              "skip_unavailable_fragments":False,"keep_fragments":False,"hls_prefer_native":True,
+              "max_filesize":FILE_LIMIT,
               "concurrent_fragment_downloads":min(8,max(1,int(_env("DOWNLOAD_FRAGMENTS","6")))),
               "outtmpl":str(directory/"%(id)s.%(ext)s"),"restrictfilenames":True}
         # Resolve once, fall back to the other IP family only when the
@@ -912,11 +915,14 @@ def convert(jid,vid,fmt,quality):
         opts.update(access_opts)
         if not info or info.get("is_live") or info.get("live_status") in ("is_live","is_upcoming"):
             raise ValueError("Live videos can only be converted after they end.")
-        duration=info.get("duration")
-        if not isinstance(duration,(int,float)) or duration<=0:
+        duration=positive(info.get("duration"))
+        if not duration:
             raise ValueError("Video duration could not be verified.")
         if duration>DURATION_LIMIT[fmt]:
             raise ValueError("The maximum "+fmt.upper()+" video length is "+str(DURATION_LIMIT[fmt]//60)+" minutes.")
+        plan=plan_source(info,directory,FILE_LIMIT,quality=quality,
+                         reserve_bytes=MIN_FREE_MB*1048576) if fmt=="mp4" else None
+        if plan:opts["max_filesize"]=plan.source_limit
         change(jid,title=str(info.get("title") or source_default_title(url))[:180],
                thumbnail=(str(info.get("thumbnail") or "")[:2048] if is_facebook_source(url) else source_thumbnail(url)),
                duration=int(duration),progress=10,message="Preparing conversion…")
@@ -924,6 +930,7 @@ def convert(jid,vid,fmt,quality):
             require_running(jid)
             if x.get("status")=="downloading":
                 pause_if_low_capacity(jid,MIN_FREE_MB+100)
+                if plan:check_download_space(directory,plan,reserve_bytes=MIN_FREE_MB*1048576)
                 downloaded=x.get("downloaded_bytes") or 0
                 if downloaded>FILE_LIMIT: raise ValueError("Source file is too large.")
                 total=x.get("total_bytes") or x.get("total_bytes_estimate") or 0
@@ -934,6 +941,12 @@ def convert(jid,vid,fmt,quality):
         def postprocess_progress(x):
             require_running(jid)
             if x.get("status")=="started":
+                if plan:
+                    check_download_space(directory,plan,reserve_bytes=MIN_FREE_MB*1048576)
+                    details=x.get("info_dict") or {}
+                    inputs=details.get("__files_to_merge") or [details.get("filepath")]
+                    copy_bytes=sum(Path(path).stat().st_size for path in inputs if path and Path(path).is_file())
+                    pause_if_low_capacity(jid,MIN_FREE_MB+(copy_bytes+1048575)//1048576)
                 change(jid,progress=90,message="Merging video and audio…")
             elif x.get("status")=="finished":
                 change(jid,progress=94,message="Verifying finished media…")
@@ -942,10 +955,14 @@ def convert(jid,vid,fmt,quality):
                  **youtube_output_options(fmt,quality)}
         # process_info downloads the selected formats without repeating extraction.
         with yt_dlp.YoutubeDL(options) as ydl:
+            if plan:apply_plan(ydl,info,plan)
             ydl.process_info(info)
         require_running(jid)
-        files=sorted(directory.glob("*."+fmt))
-        if not files: raise ValueError("No compatible output is available for this video.")
+        completed=Path(info["filepath"]) if info.get("filepath") else None
+        if (completed is None or completed.is_symlink() or completed.suffix!="."+fmt
+                or completed.resolve().parent!=directory.resolve() or not completed.is_file()):
+            raise ValueError("The source did not produce one complete media file.")
+        files=[completed]
         if files[0].stat().st_size>FILE_LIMIT: raise ValueError("Converted file is too large.")
         change(jid,progress=96,message="Checking audio compatibility…")
         if fmt=="mp4":
@@ -956,6 +973,7 @@ def convert(jid,vid,fmt,quality):
                 required=MIN_FREE_MB+max(1,(files[0].stat().st_size+1048575)//1048576)
                 pause_if_low_capacity(jid,required)
         audio_meta=ensure_mp4_audio(files[0]) if fmt=="mp4" else {}
+        verify_complete_media(files[0],duration,video=fmt=="mp4",audio=True)
         require_running(jid)
         change(jid,state="ready",progress=100,message="Ready to download",file=str(files[0]),
                actual_quality=quality_label(files[0],fmt),**audio_meta,ended=time.time())

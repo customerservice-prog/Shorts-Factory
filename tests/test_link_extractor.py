@@ -19,7 +19,7 @@ import link_pipeline
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
 class ResolvedLinkExtractorTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir='/workspace' if Path('/workspace').is_dir() else None)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.video = self.root / 'video.mp4'
@@ -59,7 +59,7 @@ class ResolvedLinkExtractorTests(unittest.TestCase):
             self.metadata = extractor.process_video_result(raw, download=False)
         return self.metadata, {}
 
-    def run_source(self, *, skip_audio=False, check_cancelled=None, progress=None):
+    def transport(self, skip_audio=False):
         def transport(downloader, filename, info, *args, **kwargs):
             if info['format_id'] == '140' and skip_audio:
                 # HttpFD behaves this way when max_filesize rejects a stream:
@@ -71,9 +71,11 @@ class ResolvedLinkExtractorTests(unittest.TestCase):
                 hook({'status': 'finished', 'filename': str(filename),
                       'downloaded_bytes': fixture.stat().st_size, 'info_dict': info})
             return True, True
+        return transport
 
+    def run_source(self, *, skip_audio=False, check_cancelled=None, progress=None):
         with patch.object(self.core, 'fetch_source_info', self.resolved_info), \
-                patch.object(yt_dlp.YoutubeDL, 'dl', transport):
+                patch.object(yt_dlp.YoutubeDL, 'dl', self.transport(skip_audio)):
             return link_pipeline.download_source(self.core, self.url, self.workspace,
                 progress or Mock(), check_cancelled or Mock(), 10 * 1024 * 1024)
 
@@ -133,6 +135,64 @@ class ResolvedLinkExtractorTests(unittest.TestCase):
                 run_brand_encoder(['ffmpeg', '-unused-fixture-option'], 2,
                                   Mock(side_effect=link_pipeline.PipelineCancelled()))
         encoder.kill.assert_called_once_with()
+
+    def run_basic_conversion(self, *, skip_audio=False, expected_duration=2):
+        jid = 'e' * 32
+        jobs = {jid: {'id': jid, 'state': 'queued', 'format': 'mp4'}}
+
+        def metadata(*args, **kwargs):
+            info, options = self.resolved_info(*args, **kwargs)
+            info['duration'] = expected_duration
+            return info, options
+
+        with patch.object(self.core, 'MEDIA', self.root), \
+                patch.object(self.core, 'jobs', jobs), \
+                patch.object(self.core, 'STORE', Mock()), \
+                patch.object(self.core, 'fetch_source_info', metadata), \
+                patch.object(yt_dlp.YoutubeDL, 'dl', self.transport(skip_audio)):
+            self.core.convert(jid, self.url, 'mp4', 0)
+        return jobs[jid]
+
+    def test_basic_converter_publishes_only_the_verified_merged_video(self):
+        result = self.run_basic_conversion()
+        self.assertEqual(result['state'], 'ready', result)
+        self.assertEqual(result['audio_codec'], 'aac')
+        self.assertTrue(Path(result['file']).is_file())
+        self.assertNotIn('.f137.', result['file'])
+
+    def test_basic_converter_rejects_a_skipped_audio_stream_and_removes_fragments(self):
+        result = self.run_basic_conversion(skip_audio=True)
+        self.assertEqual(result['state'], 'error', result)
+        self.assertIn('one complete media', result['error'])
+        self.assertFalse((self.root / result['id']).exists())
+
+    def test_basic_converter_accepts_hour_metadata_but_rejects_a_truncated_download(self):
+        result = self.run_basic_conversion(expected_duration=3600)
+        self.assertEqual(result['state'], 'error', result)
+        self.assertIn('full original duration', result['error'])
+        self.assertFalse((self.root / result['id']).exists())
+
+    def test_basic_audio_conversion_uses_postprocessed_mp3_path(self):
+        jid = 'd' * 32
+        jobs = {jid: {'id': jid, 'state': 'queued', 'format': 'mp3'}}
+
+        def metadata(url, options, fmt, quality, notify=None):
+            raw = {'id': '123456789012345', 'title': 'Audio fixture', 'duration': 2,
+                   'extractor': 'facebook', 'extractor_key': 'Facebook', 'webpage_url': url,
+                   'formats': [{'format_id': '140', 'url': 'https://example.invalid/audio.m4a',
+                                'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2',
+                                'abr': 64, 'filesize': self.audio.stat().st_size}]}
+            with yt_dlp.YoutubeDL({**options, **self.core.youtube_output_options(fmt, quality)}) as extractor:
+                return extractor.process_video_result(raw, download=False), {}
+
+        with patch.object(self.core, 'MEDIA', self.root), \
+                patch.object(self.core, 'jobs', jobs), \
+                patch.object(self.core, 'STORE', Mock()), \
+                patch.object(self.core, 'fetch_source_info', metadata), \
+                patch.object(yt_dlp.YoutubeDL, 'dl', self.transport()):
+            self.core.convert(jid, self.url, 'mp3', 0)
+        self.assertEqual(jobs[jid]['state'], 'ready', jobs[jid])
+        self.assertEqual(Path(jobs[jid]['file']).suffix, '.mp3')
 
 
 if __name__ == '__main__':

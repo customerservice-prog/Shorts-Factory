@@ -4,10 +4,12 @@ No scraping or publishing is performed. Users supply their own video files.
 The selection score is heuristic; it does not guarantee virality or monetization.
 """
 import json
+import math
 import os
 import re
 import subprocess
 import threading
+import tempfile
 from pathlib import Path
 from review import inspect_export, risk_review
 
@@ -52,8 +54,20 @@ def probe_video(path: Path):
     return duration, any(s.get("codec_type") == "audio" for s in streams)
 
 
-def transcribe(path: Path):
+def transcribe(path: Path, *, duration=None, progress=None, check_cancelled=None):
+    """Recognize long recordings in bounded audio chunks with source timestamps.
+
+    A small overlap provides speech context at chunk boundaries. A word belongs
+    to the chunk containing its midpoint, so overlapping audio is not captioned
+    twice. These temporary WAVs are used only for analysis; export audio always
+    comes from the original source.
+    """
     global _MODEL
+    checkpoint = check_cancelled or (lambda: None)
+    checkpoint()
+    duration = float(duration if duration is not None else probe_video(path)[0])
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Speech analysis requires a valid video duration.")
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -63,29 +77,79 @@ def transcribe(path: Path):
             _MODEL = WhisperModel(os.getenv("WHISPER_MODEL", "base"),
                                   device="cpu", compute_type="int8",
                                   cpu_threads=max(1, int(os.getenv("WHISPER_THREADS", "2"))))
-    segments, info = _MODEL.transcribe(
-        str(path), beam_size=2, vad_filter=True, word_timestamps=True,
-        condition_on_previous_text=False,
-    )
     words = []
-    for segment in segments:
-        if segment.words:
-            for word in segment.words:
-                if word.start is None or word.end is None:
+    language = ""
+    last_progress = 0
+
+    def report(seconds):
+        nonlocal last_progress
+        last_progress = max(last_progress, min(1.0, seconds / duration))
+        if progress:
+            progress(last_progress)
+
+    def recognize(audio, offset, owned_start, owned_end):
+        nonlocal language
+        checkpoint()
+        segments, info = _MODEL.transcribe(
+            str(audio), beam_size=2, vad_filter=True, word_timestamps=True,
+            condition_on_previous_text=False,
+        )
+        language = language or getattr(info, "language", "")
+        for segment in segments:
+            checkpoint()
+            timed = []
+            if segment.words:
+                timed = [(word.start, word.end, word.word) for word in segment.words]
+            else:
+                pieces = (segment.text or "").split()
+                if pieces:
+                    step = (float(segment.end) - float(segment.start)) / len(pieces)
+                    timed = [(float(segment.start) + ix * step,
+                              float(segment.start) + (ix + 1) * step, piece)
+                             for ix, piece in enumerate(pieces)]
+            for begin, finish, text in timed:
+                if begin is None or finish is None:
                     continue
-                content = (word.word or "").strip()
-                if content:
-                    words.append({"start": float(word.start), "end": float(word.end),
-                                  "text": content})
-        else:
-            pieces = (segment.text or "").split()
-            if pieces:
-                step = (float(segment.end) - float(segment.start)) / len(pieces)
-                for ix, piece in enumerate(pieces):
-                    words.append({"start": float(segment.start) + ix * step,
-                                  "end": float(segment.start) + (ix + 1) * step,
-                                  "text": piece})
-    return words, getattr(info, "language", "")
+                begin, finish = float(begin) + offset, float(finish) + offset
+                content = (text or "").strip()
+                if (not content or not math.isfinite(begin) or not math.isfinite(finish)
+                        or finish <= begin or not owned_start <= (begin + finish) / 2 < owned_end):
+                    continue
+                candidate = {"start": max(0.0, begin), "end": min(duration, finish), "text": content}
+                # Small timestamp shifts in independent overlap decoding must
+                # not turn the same spoken word into two subtitle events.
+                if (words and content.casefold() == words[-1]["text"].casefold()
+                        and min(candidate["end"], words[-1]["end"])
+                        - max(candidate["start"], words[-1]["start"]) > 0):
+                    words[-1]["end"] = max(words[-1]["end"], candidate["end"])
+                    continue
+                words.append(candidate)
+            report(min(owned_end, offset + float(segment.end)))
+        checkpoint()
+        report(owned_end)
+
+    report(0)
+    if duration <= 15 * 60:
+        recognize(path, 0, 0, duration)
+    else:
+        with tempfile.TemporaryDirectory(prefix="shorts-speech-") as temporary:
+            audio = Path(temporary) / "speech.wav"
+            for start in range(0, math.ceil(duration), 600):
+                checkpoint()
+                end = min(duration, start + 600)
+                offset = max(0, start - 1)
+                length = min(duration, end + 1) - offset
+                command([
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                    "-ss", f"{offset:.3f}", "-i", str(path), "-t", f"{length:.3f}",
+                    "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
+                    "-c:a", "pcm_s16le", str(audio)
+                ], timeout=max(120, length))
+                try:
+                    recognize(audio, offset, start, end)
+                finally:
+                    audio.unlink(missing_ok=True)
+    return words, language
 
 
 def sentence_groups(words):
@@ -355,7 +419,7 @@ def make_shorts(job: dict, directory: Path, progress):
     if has_audio and job["captions"] != "none":
         progress(12, "analyzing", "Transcribing speech and finding highlights...")
         try:
-            words, lang = transcribe(source)
+            words, lang = transcribe(source, duration=duration)
         except Exception as exc:
             warnings.append("Speech recognition unavailable: " + str(exc)[:190]
                             + ". Clips will export without captions.")
@@ -363,7 +427,7 @@ def make_shorts(job: dict, directory: Path, progress):
         # Transcription is still needed to choose the best excerpts.
         progress(12, "analyzing", "Analyzing dialogue...")
         try:
-            words, lang = transcribe(source)
+            words, lang = transcribe(source, duration=duration)
         except Exception as exc:
             warnings.append("Dialogue analysis unavailable: " + str(exc)[:190]
                             + ". Clips use evenly spaced video sections.")

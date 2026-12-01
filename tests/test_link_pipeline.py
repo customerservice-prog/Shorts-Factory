@@ -1,10 +1,12 @@
 import tempfile
 import unittest
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 import app as studio
 import link_pipeline
@@ -51,7 +53,8 @@ class AutomaticLinkApiTests(unittest.TestCase):
 
     def test_existing_settings_validation_and_keep_text_behavior_apply_to_links(self):
         for fields in ({"rights_acknowledged": "false"}, {"logo_size": "60"},
-                       {"subtitle_style": "invented"}, {"auto_cleanup": "true"}):
+                       {"subtitle_style": "invented"}, {"auto_cleanup": "true"},
+                       {"cleanup_mode": "unrecognized"}):
             response = self.client.post("/api/brand-links", data={**self.data, **fields}, headers=self.headers)
             self.assertEqual(response.status_code, 400, response.text)
         job = self.submit(subtitle_mode="auto", follow_banner="true", auto_cleanup="true", keep_existing_text="true")
@@ -64,6 +67,44 @@ class AutomaticLinkApiTests(unittest.TestCase):
         self.assertNotIn("pipeline_workspace", job)
         self.assertEqual(job["clips"], [])
         self.assertEqual(self.client.get(f"/api/jobs/{job['id']}/files/clip_01.mp4", headers=self.headers).status_code, 409)
+
+    def test_deep_cleanup_merges_manual_areas_and_preserves_marked_channel_logo(self):
+        Image.new("RGBA", (200, 100), "green").save(self.logo)
+        manual = {"x": 5, "y": 50, "w": 8, "h": 5}
+        old_graphic = {"x": 30, "y": 75, "w": 14, "h": 6}
+        own_logo = {"x": 70, "y": 8, "w": 8, "h": 6}
+        job = self.submit(auto_cleanup="true", cleanup_authorized="true",
+                          cleanup_regions=json.dumps([manual]), logo_already_embedded="true")
+        self.assertEqual(job["cleanup_mode"], "deep")
+        observed = {}
+
+        def source(_core, _url, directory, _progress, _check, _limit, **_kwargs):
+            path = directory / "source.mp4"
+            path.write_bytes(b"private source")
+            return {"path": path, "title": "Clean and preserve", "duration": 4}
+
+        def render(_source, destination, logo, **options):
+            observed.update(options)
+            self.assertIsNone(logo, "An existing correct logo must not receive a duplicate")
+            destination.write_bytes(b"final cleaned branded export")
+            return {"captions_added": False, "cleanup_region_count": len(options["cleanup_regions"])}
+
+        scan = {"regions": [old_graphic, own_logo], "sampled_frames": 8, "mode": "deep"}
+        with patch.object(link_pipeline, "download_source", source), \
+                patch.object(studio, "probe_media", return_value={"duration": 4, "width": 1000,
+                                                                 "height": 800, "has_audio": True}), \
+                patch.object(studio, "suggest_text_masks", return_value=scan) as detector, \
+                patch.object(studio, "brand_full_video", render), \
+                patch.object(studio, "risk_review", return_value={"clip_reviews": [{}], "source_findings": []}):
+            studio.process_brand_link(job["id"])
+        result = studio.read_job(job["id"])
+        self.assertEqual(result["status"], "completed", result["note"])
+        self.assertEqual(observed["cleanup_mode"], "deep")
+        self.assertEqual(observed["cleanup_regions"], [manual, old_graphic])
+        self.assertEqual(detector.call_args.kwargs["mode"], "deep")
+        self.assertTrue(result["source_scan"]["existing_logo_protected"])
+        self.assertEqual(result["source_scan"]["protected_region_count"], 1)
+        self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_batch_deduplicates_and_enqueues_independent_final_jobs(self):
         url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -93,7 +134,7 @@ class AutomaticLinkApiTests(unittest.TestCase):
         job = self.submit()
         core = studio.converter.load()
 
-        def fail(_core, _url, directory, progress, check, _limit):
+        def fail(_core, _url, directory, progress, check, _limit, **_kwargs):
             (directory / "source.mp4.part").write_bytes(b"partial media")
             progress(.2, "Downloading source")
             self.assertEqual(self.client.delete(f"/api/jobs/{job['id']}", headers=self.headers).status_code, 409)
@@ -112,7 +153,7 @@ class AutomaticLinkApiTests(unittest.TestCase):
     def test_cancellation_during_extraction_cleans_partial_video(self):
         job = self.submit()
 
-        def cancel(_core, _url, directory, progress, check, _limit):
+        def cancel(_core, _url, directory, progress, check, _limit, **_kwargs):
             (directory / "source.mp4.part").write_bytes(b"partial media")
             response = self.client.post(f"/api/jobs/{job['id']}/cancel", headers=self.headers)
             self.assertTrue(response.json()["cancel_requested"])
@@ -147,7 +188,7 @@ class AutomaticLinkApiTests(unittest.TestCase):
     def test_cancel_at_render_completion_never_exposes_the_finished_file(self):
         job = self.submit()
 
-        def source(_core, _url, directory, _progress, _check, _limit):
+        def source(_core, _url, directory, _progress, _check, _limit, **_kwargs):
             path = directory / "source.mp4"
             path.write_bytes(b"complete private source")
             return {"path": path, "title": "Cancel at completion", "duration": 4, "provider": "facebook"}
@@ -181,11 +222,14 @@ class AutomaticLinkApiTests(unittest.TestCase):
                 return self
             def __exit__(self, *_):
                 return False
+            def build_format_selector(self, _spec):
+                return lambda context: [dict(context["formats"][0])]
             def process_info(self, info):
                 (folder / "source.mp4").write_bytes(b"complete source")
                 info["filepath"] = str(folder / "source.mp4")
 
-        metadata = {"title": "Source title", "duration": 10}
+        metadata = {"title": "Source title", "duration": 10, "url": "https://example.invalid/source.mp4",
+                    "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 640, "height": 360}
         ids = set(core.jobs)
         with patch.object(core, "fetch_source_info", return_value=(metadata, {})) as fetch, \
                 patch.object(core.yt_dlp, "YoutubeDL", Downloader):
@@ -196,6 +240,33 @@ class AutomaticLinkApiTests(unittest.TestCase):
         self.assertEqual(observed["outtmpl"], str(folder / "source.%(ext)s"))
         self.assertEqual(fetch.call_args.args[2:4], ("mp4", 0))
         self.assertEqual(set(core.jobs), ids)
+
+    def test_full_audio_container_cannot_hide_a_truncated_source_video(self):
+        job = self.submit()
+
+        def source(_core, _url, directory, _progress, _check, _limit, **_kwargs):
+            path = directory / "source.mp4"
+            path.write_bytes(b"partial video with full-length audio")
+            return {"path": path, "title": "One hour", "duration": 3600,
+                    "source_audio_expected": True, "provider": "facebook"}
+
+        with patch.object(link_pipeline, "download_source", source), \
+                patch.object(studio, "probe_media", return_value={"duration": 3600,
+                                  "video_duration": 15, "has_audio": True}), \
+                patch.object(studio, "process_brand_only") as render:
+            studio.process_brand_link(job["id"])
+        result = studio.read_job(job["id"])
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("incomplete", result["note"])
+        self.assertIsNone(result["source"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        render.assert_not_called()
+
+    def test_basic_upload_links_to_main_full_video_uploader_across_mount(self):
+        response = self.client.get("/clipconvert/", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn('href="../#brandQuick" target="_top"', response.text)
+        self.assertIn('For videos over 100 MB', response.text)
 
 
 if __name__ == "__main__":

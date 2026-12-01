@@ -29,7 +29,9 @@ from branding import BRAND_DIR, PROFILE_ID, brand_path, list_brands, save_brand
 from review import PLATFORMS, AUDIO_RIGHTS, ORIGINALITY, inspect_export, risk_review
 from brand_only import LONG_VIDEO_SECONDS, POSITIONS, brand_full_video, probe_media
 from show_style import create_subtitle_file, create_follow_banner
-from overlay_cleanup import normalize_masks, suggest_text_masks
+from overlay_cleanup import merge_cleanup_regions, normalize_masks, suggest_text_masks
+from cleanup_render import validate_cleanup_mode
+from cleanup_preservation import automatic_regions_around_protected_logo
 from cleanup_preview import preview_frame
 from pipeline import transcribe
 import video_uploads
@@ -355,15 +357,27 @@ def process_brand_link(job_id: str):
             update_job(job_id, progress=max(latest.get("progress", 0), min(39, 2 + int(fraction * 37))), note=note)
 
         source = link_pipeline.download_source(core, job["source_url"], workspace, progress,
-                                                lambda: require_link_running(job_id), MAX_FULL_UPLOAD)
+                                                lambda: require_link_running(job_id), MAX_FULL_UPLOAD,
+                                                output_directory=BASE)
         require_link_running(job_id)
         path = Path(source["path"])
         if path.is_symlink() or path.resolve().parent != workspace.resolve() or not path.is_file():
             raise ValueError("The converted source is unavailable for processing.")
+        downloaded = probe_media(path)
+        tolerance = max(2, min(5, source["duration"] * .001))
+        video_duration = downloaded.get("video_duration")
+        if (downloaded["duration"] + tolerance < source["duration"] or
+                (isinstance(video_duration, (int, float)) and video_duration > 0
+                 and video_duration + tolerance < source["duration"])):
+            raise ValueError("The source download was incomplete. Retry the link or upload the original full video.")
+        if source.get("source_audio_expected") and not downloaded["has_audio"]:
+            raise ValueError("The original audio did not finish downloading. Retry the link or upload the original video.")
         with LOCK:
             require_link_running(job_id)
             update_job(job_id, source=str(path), filename=source["title"][:140] + ".mp4",
-                       source_title=source["title"], source_duration=source["duration"],
+                       source_title=source["title"], source_duration=downloaded["duration"],
+                       source_original_duration=source["duration"],
+                       source_resolution=source.get("source_resolution"),
                        stage="processing", status="analyzing", progress=40,
                        note="Video converted. Applying your channel settings…")
         # Run in this same executor task; waiting on another task would deadlock
@@ -413,23 +427,46 @@ def process_brand_only(job_id: str):
         outputs.mkdir(exist_ok=True)
         target = outputs / "clip_01.mp4"
         before = probe_media(job["source"])
+        cleanup_mode = validate_cleanup_mode(job.get("cleanup_mode", "deep"))
         auto_scan = None
         approved_masks = list(job.get("cleanup_regions", []))
         processing_warnings = []
         if job.get("auto_cleanup"):
             report(status="analyzing", progress=9,
-                       note="Scanning original frames for old logos, text and branded graphics...")
+                   note="Scanning across the original video for old logos, text and branded graphics…")
             try:
-                auto_scan = suggest_text_masks(job["source"], before["duration"])
-                # Explicit consent enables conservative automatic text-region cleanup.
-                # Static/PiP graphic hints remain review-only because backgrounds
-                # can be mistaken for watermarks.
-                if job.get("cleanup_authorized") and not approved_masks:
-                    approved_masks = auto_scan.get("regions", [])[:6]
+                def scan_progress(fraction, note):
+                    report(status="analyzing", progress=9 + int(fraction * 15), note=note)
+
+                auto_scan = suggest_text_masks(job["source"], before["duration"],
+                    mode=cleanup_mode, progress=scan_progress,
+                    check_cancelled=(lambda: require_link_running(job_id)) if linked else None)
+                # Manual selections supplement the full-video scan. Previously
+                # a single manual box silently discarded every automatic region.
+                if job.get("cleanup_authorized"):
+                    combined = merge_cleanup_regions(approved_masks, auto_scan.get("regions", []))
+                    if job.get("logo_already_embedded"):
+                        reference = folder / "brand.png"
+                        try:
+                            if not reference.is_file():
+                                reference = brand_path(job["brand_id"])
+                            safe = automatic_regions_around_protected_logo(combined,
+                                logo_path=reference, frame_width=before["width"], frame_height=before["height"],
+                                position=job["logo_position"], logo_size=job.get("logo_size", 30),
+                                crop_top=job["crop_top"], crop_bottom=job["crop_bottom"])
+                            auto_scan["existing_logo_protected"] = True
+                            auto_scan["protected_region_count"] = len(combined) - len(safe)
+                            approved_masks = merge_cleanup_regions(approved_masks, safe)
+                        except (OSError, ValueError):
+                            processing_warnings.append(
+                                "The selected existing logo could not be located from its profile. Automatic repairs were skipped to preserve it; manual cleanup areas still apply.")
+                            auto_scan["existing_logo_protected"] = False
+                    else:
+                        approved_masks = combined
                 if auto_scan.get("review_candidates"):
                     processing_warnings.append(
-                        "Possible embedded graphics remain outside automatically detected text. Review the source and final video; a clean rebrand is NOT verified.")
-                if auto_scan.get("possible_existing_bajo_logo"):
+                        "Some graphics could not be distinguished reliably from the scene. Check the final video and mark any remaining areas for cleanup.")
+                if auto_scan.get("possible_existing_bajo_logo") and not job.get("logo_already_embedded"):
                     processing_warnings.append(
                         "The source may already have Bajo Mundo branding. Check for duplicate logos.")
                 if auto_scan.get("cleanup_difficulty") == "heavy":
@@ -437,14 +474,14 @@ def process_brand_only(job_id: str):
                         "This source has extensive on-screen text; automatic cleanup may visibly smear the picture.")
                 if not approved_masks and auto_scan.get("suspected_prior_branding"):
                     processing_warnings.append(
-                        "Old branding may still be visible. No confidently removable text area was found.")
+                        "Old branding may still be visible. No reliable cleanup area was found; mark the remaining graphic manually.")
                 report(source_scan=auto_scan,
-                           cleanup_regions_applied=approved_masks)
+                           cleanup_regions_applied=approved_masks, cleanup_mode=cleanup_mode)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 processing_warnings.append(
                     "Automatic overlay analysis failed. Unwanted logos may remain; inspect before publishing.")
                 report(source_scan={"error":"scan_unavailable"},
-                           cleanup_regions_applied=approved_masks)
+                           cleanup_regions_applied=approved_masks, cleanup_mode=cleanup_mode)
         captions_path = None
         follow_banner = None
         language = ""
@@ -453,10 +490,16 @@ def process_brand_only(job_id: str):
             if not before["has_audio"]:
                 processing_warnings.append("Source has no audio; automatic subtitles were skipped.")
             else:
-                report(status="analyzing", progress=13,
+                report(status="analyzing", progress=25,
                            note="Detecting speech for synchronized captions (not changing footage)...")
                 try:
-                    words, language = transcribe(source)
+                    def caption_progress(fraction):
+                        report(status="analyzing", progress=25 + int(fraction * 19),
+                               note=f"Creating speech captions: {min(100, int(fraction * 100))}% of the video analyzed…")
+
+                    words, language = transcribe(source, duration=before["duration"],
+                        progress=caption_progress,
+                        check_cancelled=(lambda: require_link_running(job_id)) if linked else None)
                     if words:
                         candidate = folder / "show_captions.ass"
                         count = create_subtitle_file(
@@ -476,6 +519,8 @@ def process_brand_only(job_id: str):
                             "Detected language: " + language +
                             ". Captions reflect detected speech; no Spanish translation was performed."
                         )
+                except link_pipeline.PipelineCancelled:
+                    raise
                 except Exception:
                     processing_warnings.append(
                         "Automatic subtitles were unavailable. Video was still exported without invented captions."
@@ -483,7 +528,8 @@ def process_brand_only(job_id: str):
         if job.get("follow_banner"):
             follow_banner = create_follow_banner(folder / "follow_banner.png")
         report(status="rendering", progress=46,
-                   note="Applying original channel logo and optional show-style graphics...")
+               note="Repairing old graphic areas, then applying your channel logo and selected captions…"
+                    if approved_masks else "Applying your channel logo and selected captions…")
         encode_progress = 46
 
         def report_render(fraction):
@@ -507,6 +553,7 @@ def process_brand_only(job_id: str):
             logo_opacity=job.get("logo_opacity", 100),
             subtitle_file=captions_path, follow_banner=follow_banner,
             cleanup_regions=approved_masks,
+            cleanup_mode=cleanup_mode,
             max_output_bytes=output_budget if before["duration"] >= LONG_VIDEO_SECONDS else None,
             progress=report_render
         )
@@ -516,6 +563,7 @@ def process_brand_only(job_id: str):
             "not_certified"
         )
         technical["auto_cleanup_requested"] = bool(job.get("auto_cleanup"))
+        technical["cleanup_sampled_frames"] = (auto_scan or {}).get("sampled_frames", 0)
         report(progress=93, note="Verifying full video duration and audio...")
         clip = {
             "file": "clip_01.mp4",
@@ -549,7 +597,7 @@ def process_brand_only(job_id: str):
         if technical.get("cleanup_region_count", 0):
             review["source_findings"].append({
                 "level": "review",
-                "title": "Old overlays interpolated; check the full video",
+                "title": "Old graphic areas repaired; check the full video",
                 "detail": "Interpolated pixels can smear moving scenes or leave text remnants. Watch for distorted faces and rights/attribution obligations before publishing."
             })
         if technical["captions_added"]:
@@ -608,6 +656,7 @@ async def submit_brand_only(
     cleanup_regions: str = Form("[]"),
     cleanup_authorized: bool = Form(False),
     auto_cleanup: bool = Form(False),
+    cleanup_mode: str = Form("deep"),
     crop_top: int = Form(0),
     crop_bottom: int = Form(0),
     rights: str = Form("unknown"),
@@ -628,6 +677,7 @@ async def submit_brand_only(
     if len(release_reference) > 300:
         raise HTTPException(400, "Release reference is too long.")
     try:
+        validate_cleanup_mode(cleanup_mode)
         masks = normalize_masks(cleanup_regions)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -667,10 +717,10 @@ async def submit_brand_only(
         job_id = uuid.uuid4().hex[:20]
         folder = job_dir(job_id)
         folder.mkdir(mode=0o700, parents=True)
-        logo_snapshot = folder / "brand.png" if not logo_already_embedded else None
+        logo_snapshot = folder / "brand.png"
         try:
-            if logo_snapshot:
-                shutil.copyfile(logo_path, logo_snapshot)
+            # Keep selected geometry stable for existing-logo protection too.
+            shutil.copyfile(logo_path, logo_snapshot)
             now = int(time.time())
             record = {
                 "id": job_id, "filename": filename[:140],
@@ -692,9 +742,10 @@ async def submit_brand_only(
                 "cleanup_regions": masks,
                 "cleanup_authorized": bool(cleanup_authorized),
                 "auto_cleanup": bool(auto_cleanup),
+                "cleanup_mode": cleanup_mode,
                 "crop_top": crop_top, "crop_bottom": crop_bottom,
                 "source": str(source) if source is not None else None,
-                "logo": str(logo_snapshot) if logo_snapshot else None,
+                "logo": None if logo_already_embedded else str(logo_snapshot),
                 "review": None, "clips": [], "warnings": [],
                 "zip_file": None, "transcript": ""
             }
@@ -768,6 +819,7 @@ async def clean_rebrand_saved_source(
     upload_id: str | None = Form(None),
     source_rights_confirmed: bool = Form(False),
     auto_cleanup: bool = Form(True),
+    cleanup_mode: str = Form("deep"),
     x_access_key: str | None = Header(default=None),
 ):
     """Create a NEW non-destructive Bajo Mundo TV export from an existing upload.
@@ -776,6 +828,10 @@ async def clean_rebrand_saved_source(
     graphics can still need manual cleanup; nothing is certified or published.
     """
     protect(x_access_key)
+    try:
+        validate_cleanup_mode(cleanup_mode)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if not source_rights_confirmed:
         raise HTTPException(400, "Confirm you have permission to edit and rebrand the source.")
     original = read_job(job_id)
@@ -809,6 +865,7 @@ async def clean_rebrand_saved_source(
             "target_platform": "facebook_reels",
             "cleanup_regions": [], "cleanup_authorized": True,
             "auto_cleanup": bool(auto_cleanup),
+            "cleanup_mode": cleanup_mode,
             "crop_top": 0, "crop_bottom": 0,
             "clip_count": 1, "clips": [], "warnings": [],
             "review": None, "zip_file": None, "transcript": "",
@@ -828,6 +885,7 @@ async def processed_cleanup_frame(
     frame: UploadFile = File(...),
     cleanup_regions: str = Form("[]"),
     cleanup_authorized: bool = Form(False),
+    cleanup_mode: str = Form("deep"),
     brand_id: str = Form("bajo-mundo"),
     logo_position: str = Form("top_right"),
     logo_size: int = Form(24),
@@ -844,6 +902,7 @@ async def processed_cleanup_frame(
     """
     protect(x_access_key)
     try:
+        validate_cleanup_mode(cleanup_mode)
         masks=normalize_masks(cleanup_regions)
     except ValueError as exc:
         raise HTTPException(400,str(exc)) from exc
@@ -857,7 +916,7 @@ async def processed_cleanup_frame(
         result=await asyncio.to_thread(
             preview_frame,data,masks,logo,position=logo_position,
             logo_size=logo_size,logo_opacity=logo_opacity,
-            crop_top=crop_top,crop_bottom=crop_bottom
+            crop_top=crop_top,crop_bottom=crop_bottom,cleanup_mode=cleanup_mode
         )
     except (ValueError,OSError,RuntimeError) as exc:
         raise HTTPException(422,str(exc)[:240]) from exc
@@ -872,14 +931,40 @@ async def processed_cleanup_frame(
 async def suggest_old_graphic_areas(
     video: UploadFile | None = File(None),
     upload_id: str | None = Form(None),
+    cleanup_mode: str = Form("deep"),
+    logo_already_embedded: bool = Form(False),
+    brand_id: str = Form("bajo-mundo"),
+    logo_position: str = Form("top_right"),
+    logo_size: int = Form(30),
+    crop_top: int = Form(0),
+    crop_bottom: int = Form(0),
     x_access_key: str | None = Header(default=None),
 ):
-    """Suggest likely text regions only; never remove without review."""
+    """Inspect text and persistent graphics across the complete source timeline."""
     protect(x_access_key)
+    try:
+        validate_cleanup_mode(cleanup_mode)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     _, source = await full_video_source(video, upload_id)
     try:
         info = await asyncio.to_thread(probe_media, source)
-        return await asyncio.to_thread(suggest_text_masks, source, info["duration"])
+        scan = await asyncio.to_thread(suggest_text_masks, source, info["duration"], mode=cleanup_mode)
+        if logo_already_embedded:
+            settings = dict(logo_path=brand_path(brand_id), frame_width=info["width"],
+                frame_height=info["height"], position=logo_position, logo_size=logo_size,
+                crop_top=crop_top, crop_bottom=crop_bottom)
+            scan["regions"] = automatic_regions_around_protected_logo(scan.get("regions", []), **settings)
+            review = []
+            for candidate in scan.get("review_candidates", []):
+                # Suggested boxes can become applied selections in the editor.
+                # Apply the same exemption before either list reaches the UI.
+                coords = {key: candidate[key] for key in ("x", "y", "w", "h")}
+                if automatic_regions_around_protected_logo([coords], **settings):
+                    review.append(candidate)
+            scan["review_candidates"] = review
+            scan["existing_logo_protected"] = True
+        return scan
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise HTTPException(422, "Analysis unavailable; mark unwanted graphics manually.") from exc
     finally:

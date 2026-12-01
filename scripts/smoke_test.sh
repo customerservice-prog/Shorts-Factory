@@ -305,7 +305,16 @@ assert len(job["clips"]) == 1
 assert job["clips"][0]["technical"]["verified"]
 assert job["clips"][0]["technical"]["full_length"]
 assert job["clips"][0]["technical"]["follow_banner"]
-assert job["clips"][0]["technical"]["cleanup_region_count"] == 1
+applied = job["cleanup_regions_applied"]
+assert 1 <= len(applied) <= 12, applied
+assert job["clips"][0]["technical"]["cleanup_region_count"] == len(applied)
+# A manual box now supplements automatic detection. It must remain covered,
+# even when the complete scan detects more areas or merges overlapping boxes.
+assert any(box["x"] <= 5 and box["y"] <= 5 and box["x"] + box["w"] >= 25
+           and box["y"] + box["h"] >= 15 for box in applied), applied
+assert job["clips"][0]["technical"]["cleanup_mode"] == "deep"
+assert job["source_scan"]["mode"] == "deep"
+assert job["source_scan"]["sampled_frames"] == 8, job["source_scan"]
 assert job["clips"][0]["technical"]["auto_cleanup_requested"] is True
 assert job["cleanup_status"] == "needs_visual_review"
 assert job.get("source_scan") is not None
