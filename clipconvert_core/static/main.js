@@ -579,13 +579,25 @@ function recoverMissingAutoSaveFolder(error){
   setAutoSaveStatus("The selected download folder was moved, removed, or browser permission expired. Select a folder again using the button above. Your completed videos remain on ClipConvert until a successful download. Standard ZIP downloads still work.");
 }
 function safeAutoSaveName(name){
-  let cleaned=String(name||"Video")
-    .replace(/[<>:"\\|?*\x00-\x1f]/g,"_").replaceAll("/","_").replace(/\s+/g," ").trim()
-    .replace(/[. ]+$/g,"").slice(0,75);
-  if(!cleaned || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned))
-    cleaned="Video "+cleaned;
+  // The name is cosmetic only. Never let an untrusted title produce an
+  // invalid Windows/My Book file name (devices, Unicode controls, trailing
+  // spaces or dots, a period after slicing, or unsupported punctuation).
+  const cleaned=String(name||"Video")
+    .normalize("NFKD").replace(/[\u0300-\u036f]/g,"")
+    .replace(/[^A-Za-z0-9 _-]/g,"_").replace(/_+/g,"_")
+    .replace(/\s+/g," ").replace(/^[ ._-]+|[ ._-]+$/g,"")
+    .slice(0,55).replace(/[ ._-]+$/g,"");
+  if(!cleaned || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:[.]|$)/i.test(cleaned))
+    return "Video";
   return cleaned;
 }
+function safeVideoFileParts(item,index){
+  const number=String(index+1).padStart(3,"0");
+  const id=String(item.id||"").replace(/[^a-f0-9]/gi,"").slice(0,8)||"video";
+  return {folder:number+"-"+id,file:number+"-"+safeAutoSaveName(item.title)+"-"+id+
+    "."+(item.format==="mp3"?"mp3":"mp4")};
+}
+
 async function findNextAutoSaveVideo(){
   // Never silently consume ready files from other batches in browser history.
   const bid=activeBatchId;
@@ -621,13 +633,24 @@ async function saveAutoVideo(target){
   const selectedDirectory=autoSaveDirectory;
   if(!selectedDirectory || autoSavePaused)return;
   const videoName=safeAutoSaveName(item.title);
+  const safeParts=safeVideoFileParts(item,index);
   const folder=await selectedDirectory.getDirectoryHandle("ClipConvert",{create:true});
   const batchFolder=await folder.getDirectoryHandle("Batch-"+bid.slice(0,8),{create:true});
-  const videoFolder=await batchFolder.getDirectoryHandle(
-    String(index+1).padStart(2,"0")+" - "+videoName+" - "+item.id.slice(0,6),
-    {create:true});
-  const fileName=videoName+"."+(item.format==="mp3"?"mp3":"mp4");
-  const fileHandle=await videoFolder.getFileHandle(fileName,{create:true});
+  // Folder names use only the stable batch position and internal hex ID.
+  // This avoids the Windows "Name is not allowed" error for video titles.
+  const videoFolder=await batchFolder.getDirectoryHandle(safeParts.folder,{create:true});
+  let fileHandle;
+  try{
+    fileHandle=await videoFolder.getFileHandle(safeParts.file,{create:true});
+  }catch(error){
+    if(error.name!=="TypeError" && error.name!=="NotAllowedError" &&
+       error.name!=="InvalidModificationError")throw error;
+    // Even unusual browser/drive naming restrictions cannot strand the
+    // batch because the second name is purely digits, hex and ".mp4".
+    fileHandle=await videoFolder.getFileHandle(
+      String(index+1).padStart(3,"0")+"-"+item.id.slice(0,8)+
+        "."+(item.format==="mp3"?"mp3":"mp4"),{create:true});
+  }
   const controller=new AbortController();
   autoSaveAbort=controller;
   try{
