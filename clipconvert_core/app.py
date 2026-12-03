@@ -1570,24 +1570,46 @@ def retry_job(jid:str):
 
 @app.post("/api/batches/{bid}/retry",status_code=202)
 def retry_batch(bid:str):
+    return requeue_batch_items(bid, recover_stopped=False)
+
+
+@app.post("/api/batches/{bid}/recover",status_code=202)
+def recover_stopped_batch(bid:str):
+    return requeue_batch_items(bid, recover_stopped=True)
+
+
+def requeue_batch_items(bid, *, recover_stopped):
     with mutex:
         b=batches.get(bid)
         if not b: raise HTTPException(404,"This batch has expired.")
-        if b["state"] not in ("failed","partial"):
+        if recover_stopped:
+            if b["state"]!="stopped":
+                raise HTTPException(409,"Only stopped batches can be resumed here.")
+        elif b["state"] not in ("failed","partial"):
             raise HTTPException(409,"Only completed batches with failures can be retried.")
-        items=[jobs[jid] for jid in b["job_ids"] if jid in jobs and jobs[jid]["state"]=="error"
-               and jobs[jid].get("retryable",True) and int(jobs[jid].get("retry_count",0))<2]
+        items=[]
+        for jid in b["job_ids"]:
+            item=jobs.get(jid)
+            if not item:
+                continue
+            stopped=recover_stopped and item["state"]=="cancelled"
+            retry=(item["state"]=="error" and item.get("retryable",True)
+                   and int(item.get("retry_count",0))<2)
+            if stopped or retry:
+                items.append(item)
         if not items:
-            raise HTTPException(409,"No retryable failed videos remain.")
+            raise HTTPException(409,"No eligible videos remain.")
         waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
         if waiting+len(items)>MAX_QUEUE_JOBS:
             raise HTTPException(503,"The queue is full.")
         for item in items:
+            # Stopping a conversion does not spend a failed-video retry.
+            attempts=int(item.get("retry_count",0))+int(item["state"]=="error")
             item.update(state="queued",progress=0,error=None,error_code=None,retryable=True,ended=None,
-                        retry_count=int(item.get("retry_count",0))+1,
-                        message="Retry queued…")
+                        cancel_requested=False,retry_count=attempts,message="Conversion queued…")
             save_job(item["id"],True)
-        b.update(state="working",message="Retrying failed videos…",ended=None)
+        b.update(state="working",stop_requested=False,ended=None,
+                 message="Resuming unfinished videos…" if recover_stopped else "Retrying failed videos…")
         STORE.put("batch",bid,b)
         # A previous partial ZIP must not be reused once new items complete.
         (MEDIA/("batch-"+bid)/"all-videos.zip").unlink(missing_ok=True)
