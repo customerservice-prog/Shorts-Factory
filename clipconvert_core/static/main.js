@@ -1194,7 +1194,9 @@ function updateProgress(data){
     showError("jobError",data.error||"Conversion failed.");
     $("jobStatus").textContent="Unable to convert";
     const errorText=String(data.error||"").toLowerCase();
-    $("jobTitle").textContent=errorText.includes("facebook")
+    $("jobTitle").textContent=data.error_code==="youtube_age_restricted"
+      ?"YouTube requires age confirmation"
+      :errorText.includes("facebook")
       ?"Facebook could not provide this video"
       :errorText.includes("sign-in verification")
         ?"YouTube access is restricted"
