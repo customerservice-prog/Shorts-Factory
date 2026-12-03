@@ -751,6 +751,7 @@ class ConvertRequest(BaseModel):
     rights_confirmed:bool=False
 
 class BatchRequest(BaseModel):
+    artist_folder:str=Field(default="",max_length=80)
     links:list[str]=Field(min_length=2,max_length=MAX_BATCH_LINKS)
     format:Literal["mp3","mp4"]="mp3"
     quality:int=0
@@ -1379,6 +1380,17 @@ def safe_batch_title_for_legacy_browser(title:str)->str:
     return value
 
 
+def artist_directory(value):
+    # A single portable path component, including accented artist names.
+    import unicodedata
+    name=unicodedata.normalize("NFKC",value or "")
+    name="".join(c if unicodedata.category(c)[0] in "LNM" or c in " ._-&'()$+" else " " for c in name)
+    name=" ".join(name.split())[:60].strip(" .")
+    if re.match(r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9]|LPT[0-9])(?:[ .]|$)",name,re.I):
+        name="Artist "+name
+    return name
+
+
 def public_batch(batch:dict)->dict:
     with mutex:
         items=[public(jobs[jid]) for jid in batch["job_ids"] if jid in jobs]
@@ -1391,6 +1403,7 @@ def public_batch(batch:dict)->dict:
         successes=sum(i["state"] in ("ready","downloaded") for i in items)
         available=sum(i["state"]=="ready" for i in items)
         result={"id":batch["id"],"state":batch["state"],"format":batch["format"],
+                "artist_folder":batch.get("artist_folder",""),
                 "quality":batch["quality"],"total":len(batch["job_ids"]),
                 "processed":done,"succeeded":successes,"failed":sum(i["state"]=="error" for i in items),
                 "recheck_failed":sum(can_recheck(jobs[j]) for j in batch["job_ids"] if j in jobs),
@@ -1580,6 +1593,7 @@ def create_batch(payload:BatchRequest,request:Request):
         for jid in jids:save_job(jid,True)
         batches[bid]={"id":bid,"state":"working","created":now,
                       "message":"Preparing batch…","job_ids":jids,
+                      "artist_folder":artist_directory(payload.artist_folder),
                       "format":payload.format,"quality":payload.quality}
         STORE.put("batch",bid,batches[bid])
     threading.Thread(target=convert_batch,args=(bid,),daemon=True,
@@ -2109,6 +2123,7 @@ def confirm_browser_saved(bid:str,jid:str,receipt:SaveReceipt):
 def download_batch(bid:str,max_total_mb:int=0,receipt:str|None=None):
     items,ready,route=batch_download_snapshot(bid,max_total_mb,receipt)
     chosen={item["id"] for item in ready}
+    artist=artist_directory(batches.get(bid,{}).get("artist_folder",""))
     entries=[]
     lines=[f"Batch results: {len(ready)} of {len(items)} videos ready",""]
     for index,job in enumerate(items,1):
@@ -2116,12 +2131,19 @@ def download_batch(bid:str,max_total_mb:int=0,receipt:str|None=None):
         if job["id"] in chosen and job["state"]=="ready" and job.get("file") and Path(job["file"]).is_file():
             dirname=f"{index:02d} - {title}"
             media=Path(job["file"])
-            entries.append((f"{dirname}/{title}.{job['format']}",media))
+            if artist:
+                stem=safe_batch_title_for_legacy_browser(title)
+                entries.append((f"{artist}/{index:03d} - {stem} - {job['id'][:12]}.{job['format']}",media))
+            else:
+                entries.append((f"{dirname}/{title}.{job['format']}",media))
             details=(f"Title: {job.get('title') or 'YouTube video'}\n"
                      f"Format: {job['format'].upper()}\n"
                      f"Quality: {job.get('actual_quality') or 'Unknown'}\n"
                      f"Source: {job_source(job)}\n")
-            entries.append((f"{dirname}/Video Info.txt",details))
+            if not artist:
+                entries.append((f"{dirname}/Video Info.txt",details))
+            else:
+                lines.append(details)
             lines.append(f"{index:02d}. OK — {job.get('title') or title}")
         elif job["state"]=="ready":
             lines.append(f"{index:02d}. PENDING — {job.get('title') or title} (available in a later download part)")

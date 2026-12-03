@@ -21,7 +21,8 @@ class BatchPaginationTests(unittest.TestCase):
 
     def test_windows_safe_output_names_and_fallback(self):
         self.assertIn("function safeVideoFileParts(item,index)",SCRIPT)
-        self.assertIn("safeParts.folder",SCRIPT)
+        self.assertNotIn("safeParts.folder",SCRIPT)
+        self.assertIn("artistPath(selectedDirectory,artist)",SCRIPT)
         self.assertIn("safeParts.file",SCRIPT)
         self.assertIn('String(index+1).padStart(3,"0")',SCRIPT)
         self.assertIn("getFileHandle(\n      String(index+1).padStart(3",SCRIPT)

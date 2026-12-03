@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=optional">
   <link rel="stylesheet" href="/assets/site.css?v=20261130-confirmed-save">
-  <script defer src="/assets/main.js?v=20261203-batch-pages-recover2"></script>
+  <script defer src="/assets/main.js?v=20261203-batch-pages-artist1"></script>
 </head>
 <body class="premium-ui">
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div><div class="ambient ambient-c" aria-hidden="true"></div>
@@ -60,13 +60,16 @@
               </div>
               </div>
               <div id="batchSourceArea" hidden>
+                <label for="batchArtist" class="field-label">Artist folder</label>
+                <input id="batchArtist" class="batch-textarea" style="min-height:48px;height:48px;resize:none" maxlength="60" autocomplete="off" aria-required="true" aria-describedby="artistPreview" placeholder="For example, Jey One or Bulova">
+                <p class="source-hint" id="artistPreview" aria-live="polite">ClipConvert / Artist name / all files</p>
                 <label for="batchUrls" class="field-label">Paste YouTube or Facebook links — one per line</label>
                 <textarea id="batchUrls" class="batch-textarea" rows="6" spellcheck="false" placeholder="https://youtu.be/VIDEO_1&#10;https://youtu.be/VIDEO_2&#10;https://youtu.be/VIDEO_3"></textarea>
                 <div class="batch-input-info">
                   <span id="batchCount">0 / 500 video links</span>
                   <button id="batchPasteButton" type="button" class="batch-paste">Paste multiple links</button>
                 </div>
-                <p class="source-hint">Convert up to 500 links. When you start a batch, Chrome or Edge will ask where to save the MP3 or MP4 files first (including an external drive). Each finished file saves automatically to that folder. Other browsers can use manual ZIP downloads.</p>
+                <p class="source-hint">Convert up to 500 links. When you start a batch, Chrome or Edge will ask where to save the MP3 or MP4 files first (including an external drive). Enter one artist or collection name. All files save directly in that artist folder, including future batches with the same name. Other browsers can use manual ZIP downloads.</p>
               </div>
               <div id="uploadSourceArea" hidden>
                 <label class="field-label" for="uploadInput">Choose your video or audio file</label>
@@ -158,6 +161,21 @@
           <div class="feature-item"><span class="strip-symbol" aria-hidden="true">ϟ</span><div><strong>One simple workflow</strong><small>Paste, convert, download</small></div></div>
           <div class="feature-item"><span class="strip-symbol" aria-hidden="true">▱</span><div><strong>Made for any screen</strong><small>Desktop, phone or tablet</small></div></div>
         </section>
+        <details id="organizer" class="recent-downloads" style="padding:20px">
+          <summary style="cursor:pointer;font-weight:bold">Organize an older download into one artist folder</summary>
+          <p>Choose the ClipConvert folder on your drive. This runs locally. Nothing is uploaded or converted again.</p>
+          <button id="organizerPick" type="button" class="fallback-button">Choose ClipConvert folder</button>
+          <div id="organizerFields" hidden>
+            <label class="field-label" for="organizerBatch">Old batch</label>
+            <select id="organizerBatch" class="batch-textarea" style="min-height:52px;height:52px"></select>
+            <label class="field-label" for="organizerArtist">Destination artist folder</label>
+            <input id="organizerArtist" class="batch-textarea" style="min-height:48px;height:48px" maxlength="60" placeholder="Artist name">
+            <button id="organizerReview" type="button" class="fallback-button">Preview move</button>
+          </div>
+          <p id="organizerMessage" role="status"></p>
+          <button id="organizerMove" type="button" class="autosave-choose" hidden>Move verified files</button>
+          <button id="organizerStop" type="button" class="fallback-button" hidden>Stop after this file</button>
+        </details>
         <section id="historySection" class="recent-downloads" aria-label="Recent conversions" hidden>
           <div class="history-heading"><div><span class="overline">YOUR CONVERSION HISTORY</span><h2>Pick up where you left off.</h2><p>Stored in this browser. Downloads are available while their server files are retained.</p></div><button type="button" id="historyClear">Clear list</button></div>
           <div id="historyList" class="history-list"></div>
