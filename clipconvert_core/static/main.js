@@ -1064,6 +1064,22 @@ async function submitConversion(e){
     const file=$("uploadInput").files[0];
     if(!file){showError("formError","Choose an audio or video file to upload.");return;}
   }
+  // Ask for the destination before creating a batch. The picker must run
+  // inside the user's submit gesture, not later from a polling callback.
+  // Canceling this picker never submits the links or starts conversion.
+  let bulkDirectory=null;
+  if(sourceType==="batch" && autoSaveSupported()){
+    try{
+      bulkDirectory=await window.showDirectoryPicker({mode:"readwrite"});
+    }catch(error){
+      if(error.name==="AbortError"){
+        showError("formError","Choose a destination folder to start bulk conversion. No videos were submitted.");
+      }else{
+        showError("formError","The destination folder could not be opened. Reconnect your external drive or allow folder access, then try again.");
+      }
+      return;
+    }
+  }
   conversionBusy(true);
   $("convertButton").querySelector("span").textContent=sourceType==="file"?"Uploading…":"Starting…";
   try{
@@ -1075,6 +1091,22 @@ async function submitConversion(e){
           quality:Number($("quality").value),rights_confirmed:true})});
       const data=await jsonOrError(response);
       activateBatchContext(data.id);
+      if(bulkDirectory){
+        // The new batch is now active; bind the selected drive to this batch
+        // and start downloading each file as soon as it becomes ready.
+        autoSaveDirectory=bulkDirectory;
+        autoSavePaused=false;
+        autoSaveSavedCount=0;
+        downloadMode="auto";
+        batchDownloadModes.set(data.id,"auto");
+        updateDownloadModeControls();
+        setAutoSaveStatus("Saving this batch to "+bulkDirectory.name+". Keep this tab and drive connected.");
+        void autoSavePump();
+      }else if(!autoSaveSupported()){
+        // Safari and other browsers without the directory picker cannot
+        // select an external drive; retain the existing manual ZIP workflow.
+        changeDownloadMode("manual");
+      }
       rememberConversion("batch",data.id);
       $("convertForm").hidden=true;
       $("jobPanel").hidden=true;
