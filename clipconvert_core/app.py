@@ -647,6 +647,67 @@ def reclaim_interrupted_video_parts():
     for jid in interrupted:
         shutil.rmtree(MEDIA/jid,ignore_errors=True)
 
+def recover_stopped_batch(bid:str, *, start_worker:bool=True)->bool:
+    """Requeue only unfinished items of a previously stopped batch.
+
+    Downloaded and ready media are immutable. Eligible failed items get at
+    most one further bounded retry. This is safe to call after a restart.
+    """
+    with mutex:
+        batch=batches.get(bid)
+        if not batch or batch.get("state")!="stopped":
+            return False
+        recovery=[]
+        for jid in batch["job_ids"]:
+            job=jobs.get(jid)
+            if not job:
+                continue
+            if job["state"] in ("cancelled","paused","queued"):
+                recovery.append((job,False))
+            elif (job["state"]=="error" and job.get("retryable",True)
+                  and int(job.get("retry_count",0))<2):
+                recovery.append((job,True))
+        if not recovery:
+            return False
+        enough_space=free_storage_mb()>=(
+            BATCH_MP4_WORKSPACE_MB if batch["format"]=="mp4" else MIN_FREE_MB+200)
+        for job,is_retry in recovery:
+            job.update(state="queued" if enough_space else "paused",
+                       cancel_requested=False,progress=0,error=None,
+                       error_code=None,retryable=True,ended=None,
+                       message="Resuming saved batch…" if enough_space
+                           else "Waiting for saved downloads to release storage…")
+            if is_retry:
+                job["retry_count"]=int(job.get("retry_count",0))+1
+            save_job(job["id"],True)
+        batch.update(stop_requested=False,
+                     state="working" if enough_space else "paused",
+                     message="Continuing unfinished videos from saved batch…"
+                         if enough_space else "Waiting for space to resume recovered batch…",
+                     ended=None,recovery_activated=True)
+        STORE.put("batch",bid,batch)
+    if enough_space and start_worker:
+        threading.Thread(target=convert_batch,args=(bid,),daemon=True,
+                         name="recover-"+bid[:8]).start()
+    return True
+
+
+def recover_requested_jey_one_batch()->None:
+    """One-time user-authorized recovery of the specific 112-link batch.
+
+    Never touch other users' stopped jobs or re-run already downloaded media.
+    If the volume is full, the recovery waits in paused state for safe cleanup.
+    """
+    with mutex:
+        matches=[bid for bid,batch in batches.items()
+                 if bid.startswith("f2ed03d1") and len(batch.get("job_ids",[]))==112
+                 and batch.get("format")=="mp4"
+                 and batch.get("state")=="stopped"
+                 and not batch.get("recovery_activated")]
+    if len(matches)==1:
+        recover_stopped_batch(matches[0])
+
+
 @app.on_event("startup")
 def resume_persistent_jobs():
     reclaim_interrupted_video_parts()
@@ -678,6 +739,7 @@ def resume_persistent_jobs():
                     log.warning("Unable to persist paused batch during storage pressure")
         return
     restore_jobs()
+    recover_requested_jey_one_batch()
 
 
 maintenance_stop=threading.Event()
