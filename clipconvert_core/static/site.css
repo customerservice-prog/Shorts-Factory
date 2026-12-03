@@ -38,6 +38,11 @@
 .batch-panel .job-label{margin-bottom:5px}
 .batch-title{font-family:'Space Grotesk',sans-serif;font-size:22px;margin:5px 0 4px}
 .batch-summary{color:#9baecb;font-size:12px;margin:0 0 18px}
+.batch-live-status{margin:14px 0 7px;color:#b5defe;font-size:13px;line-height:1.5}
+.batch-pagination{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0}
+.batch-pagination span{color:#bed0e5;font-size:12px;font-weight:600}
+.batch-pagination button{flex:0 0 auto;min-height:36px;padding:8px 12px}
+.batch-pagination button:disabled{opacity:.42;cursor:not-allowed}
 .batch-results{display:grid;gap:9px;max-height:425px;overflow:auto;margin:15px 0 21px;padding-right:3px}
 .batch-result{display:flex;align-items:center;gap:12px;background:#0c162b;border:1px solid #30405e;border-radius:10px;padding:10px}
 .batch-thumb{width:66px;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:#1b2c49}
