@@ -13,7 +13,7 @@ const routes={
     ["Why does a conversion sometimes fail?","YouTube may restrict access, the original may be unavailable, the source may exceed size limits, or the server may be temporarily busy. Videos that require sign-in or bypassing restrictions are not supported."],
     ["Where is the file saved?","In your browser's normal downloads folder. On phones, check Files or Downloads."],
     ["How long is the download available?","Completed videos stay available until a successful save is confirmed or you explicitly delete them. Save your files to your computer; the server is temporary processing space, not an archive."],
-    ["Can I convert multiple videos at once?","Yes. Select Multiple links, paste 2–100 different YouTube video URLs (one per line), then choose MP3 or MP4. The app converts up to two concurrently at the best available quality and offers one ZIP with a separate folder for every successfully converted video. Playlists are not supported."],
+    ["Can I convert multiple videos at once?","Yes. Select Multiple links, paste 2–500 distinct YouTube or Facebook video URLs (one per line), then choose MP3 or MP4. On desktop Chrome or Edge, choose your external-drive folder before the batch starts; completed files save there individually and their server copies are removed only after confirmed saves. Other browsers support manual ZIP downloads. Playlists are not supported."],
     ["Do you support YouTube playlists?","No. Paste individual video or Shorts URLs in the Multiple links tab instead."],
     ["Do I need permission to download?","Yes. Use the service only for media you own or are authorized to download, and observe the platform's terms."]
    ].map(q=>'<article class="info-card"><h3>'+q[0]+'</h3><p>'+q[1]+'</p></article>').join("")
@@ -44,7 +44,7 @@ const routes={
  },
  "/terms":{
    eyebrow:"PLEASE READ",title:"Terms of use",subtitle:"Plain-language terms describing what ClipConvert does and its limits.",
-   html:"<article class=\"info-card legal-policy\"><p class=\"legal-meta\"><strong>Effective:</strong> November 8, 2026</p><h3>Purpose and eligibility</h3><p>ClipConvert provides a free web interface for converting media that you own or are authorized to download and process. By using the service, you agree to comply with applicable laws, copyright requirements, and the terms of any source platform. Do not use this utility where downloading the material would be unauthorized.</p><h3>What is and is not provided</h3><p>The service offers MP3 and MP4 conversion, uploads of supported media formats, and optional multiple-link processing. Features, output quality, available formats and performance may vary with source media, server capacity and access restrictions. A displayed output bitrate cannot increase quality beyond its source. ClipConvert is not associated with YouTube.</p><h3>Current operational limits</h3><p>To protect stability, the service currently permits up to 100 distinct links in a batch with no daily conversion quota. Processing remains subject to temporary storage, available workers and source-platform restrictions. Link and uploaded-file conversions support recordings up to 3 hours (180 minutes) in MP3 or MP4. The upload limit is shown in the converter and depends on server configuration. Large uploads use small resumable parts. File sizes and output quality remain subject to available processing space. Limits may change. Completed video copies are removed after a successful save is confirmed or an explicit deletion. Restart-safe temporary storage is not a permanent backup service.</p><h3>Prohibited use</h3><p>You must not submit media that you lack rights to use, infringe intellectual-property rights, bypass technical access protections, abuse automated conversions, probe or attack the infrastructure, or use other people's private content without permission. Accounts or requests can be restricted and offending temporary media may be removed to protect the service or respond to valid complaints.</p><h3>Your responsibility</h3><p>You are responsible for validating your rights, reviewing conversion results before relying on them, and retaining your own copies. ClipConvert does not guarantee uninterrupted operation, continuous availability of a specific third-party source, or error-free media output.</p><h3>Service availability and liability</h3><p>The service is made available on an as-available basis. To the extent permitted by applicable law, the operator disclaims implied warranties relating to fitness, uninterrupted operation and availability. Nothing in these terms limits rights or remedies that cannot lawfully be excluded.</p><h3>Copyright and privacy</h3><p>Read the <a href=\"/copyright\">copyright reporting policy</a> and <a href=\"/privacy\">privacy information</a>. Questions and reports can be submitted through the <a href=\"/contact\">contact form</a>.</p><h3>Operator information</h3><p>ClipConvert is currently identified publicly by its product name. Its separate legal operating entity, mailing address, and any jurisdiction-specific mandatory disclosures must be supplied and verified before this page can be treated as final legal terms. No affiliation with other businesses is asserted.</p></article>"
+   html:"<article class=\"info-card legal-policy\"><p class=\"legal-meta\"><strong>Effective:</strong> November 8, 2026</p><h3>Purpose and eligibility</h3><p>ClipConvert provides a free web interface for converting media that you own or are authorized to download and process. By using the service, you agree to comply with applicable laws, copyright requirements, and the terms of any source platform. Do not use this utility where downloading the material would be unauthorized.</p><h3>What is and is not provided</h3><p>The service offers MP3 and MP4 conversion, uploads of supported media formats, and optional multiple-link processing. Features, output quality, available formats and performance may vary with source media, server capacity and access restrictions. A displayed output bitrate cannot increase quality beyond its source. ClipConvert is not associated with YouTube.</p><h3>Current operational limits</h3><p>To protect stability, the service currently permits up to 500 distinct links in a batch with no daily conversion quota. Processing remains subject to temporary storage, available workers and source-platform restrictions. Link and uploaded-file conversions support recordings up to 3 hours (180 minutes) in MP3 or MP4. The upload limit is shown in the converter and depends on server configuration. Large uploads use small resumable parts. File sizes and output quality remain subject to available processing space. Limits may change. Completed video copies are removed after a successful save is confirmed or an explicit deletion. Restart-safe temporary storage is not a permanent backup service.</p><h3>Prohibited use</h3><p>You must not submit media that you lack rights to use, infringe intellectual-property rights, bypass technical access protections, abuse automated conversions, probe or attack the infrastructure, or use other people's private content without permission. Accounts or requests can be restricted and offending temporary media may be removed to protect the service or respond to valid complaints.</p><h3>Your responsibility</h3><p>You are responsible for validating your rights, reviewing conversion results before relying on them, and retaining your own copies. ClipConvert does not guarantee uninterrupted operation, continuous availability of a specific third-party source, or error-free media output.</p><h3>Service availability and liability</h3><p>The service is made available on an as-available basis. To the extent permitted by applicable law, the operator disclaims implied warranties relating to fitness, uninterrupted operation and availability. Nothing in these terms limits rights or remedies that cannot lawfully be excluded.</p><h3>Copyright and privacy</h3><p>Read the <a href=\"/copyright\">copyright reporting policy</a> and <a href=\"/privacy\">privacy information</a>. Questions and reports can be submitted through the <a href=\"/contact\">contact form</a>.</p><h3>Operator information</h3><p>ClipConvert is currently identified publicly by its product name. Its separate legal operating entity, mailing address, and any jurisdiction-specific mandatory disclosures must be supplied and verified before this page can be treated as final legal terms. No affiliation with other businesses is asserted.</p></article>"
  }
 
 };
@@ -84,7 +84,7 @@ function enteredBatchLinks(){
 function updateBatchCount(){
   const entries=enteredBatchLinks();
   const unique=new Set(entries.map(getId).filter(Boolean));
-  $("batchCount").textContent=unique.size+" / 100 unique video links"+
+  $("batchCount").textContent=unique.size+" / 500 unique video links"+
     (entries.length!==unique.size?" ("+entries.length+" lines)":"");
 }
 function setSource(value){
@@ -520,6 +520,7 @@ function suspendAutoSaveForNavigation(){
 
 let autoSavePaused=false;
 let autoSaveBusy=false;
+let lastAutoHistoryRefresh=0;
 let autoSaveSavedCount=0;
 let autoSaveAbort=null;
 const pendingAutoReceipts=new Map();
@@ -657,7 +658,7 @@ async function autoSavePump(){
       pendingAutoReceipts.delete(id);
       autoSaveSavedCount++;
     }
-    for(let count=0;count<100 && autoSaveDirectory && !autoSavePaused &&
+    for(let count=0;count<500 && autoSaveDirectory && !autoSavePaused &&
         downloadMode==="auto" && activeBatchId===intendedBatch;count++){
       const target=await findNextAutoSaveVideo();
       if(!target){
@@ -690,7 +691,11 @@ async function autoSavePump(){
         break;
       }
     }
-    refreshHistory();
+    // 500 saves must not issue a burst of history reads for each file.
+    if(Date.now()-lastAutoHistoryRefresh>30000){
+      lastAutoHistoryRefresh=Date.now();
+      void refreshHistory();
+    }
   }finally{
     autoSaveBusy=false;
     if(lastBatchData)updateBatchPanel(lastBatchData);
@@ -946,7 +951,13 @@ function updateBatchPanel(data){
       : "Converting "+data.total+" videos…";
   $("batchSummary").textContent=data.processed+" of "+data.total+" completed · "+
     (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+data.failed+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
-  $("batchRows").replaceChildren(...items.map(makeBatchRow));
+  // A 500-link queue should not rebuild hundreds of thumbnail cards every
+  // 1.5 seconds. Show recent entries, failures and active work; aggregate
+  // counts and progress still use ALL items in the batch.
+  const rows=items.map((item,index)=>({item,index}));
+  const displayed=items.length<=80?rows:rows.filter(({item,index})=>
+    index<10 || index>=items.length-40 || ["working","error","paused"].includes(item.state)).slice(0,80);
+  $("batchRows").replaceChildren(...displayed.map(({item,index})=>makeBatchRow(item,index)));
   const readyCount=Number(data.available??data.succeeded)||0;
   if(paused && readyCount===0 && storageBlocked)findPriorRecovery(data.id);
   else{
@@ -1053,8 +1064,8 @@ async function submitConversion(e){
     if(links.length<2||unique.size<2){
       showError("formError","Paste at least two different YouTube or Facebook video links, one per line.");return;
     }
-    if(links.length>100 || unique.size>100){
-      showError("formError","You can convert up to 100 different video links per batch.");return;
+    if(links.length>500 || unique.size>500){
+      showError("formError","You can convert up to 500 different video links per batch.");return;
     }
     if(links.some(link=>!getId(link))){
       showError("formError","One or more links are invalid. Use public YouTube videos, Facebook videos, or Reels.");return;
@@ -1063,6 +1074,22 @@ async function submitConversion(e){
   if(sourceType==="file"){
     const file=$("uploadInput").files[0];
     if(!file){showError("formError","Choose an audio or video file to upload.");return;}
+  }
+  // Ask for the destination before creating a batch. The picker must run
+  // inside the user's submit gesture, not later from a polling callback.
+  // Canceling this picker never submits the links or starts conversion.
+  let bulkDirectory=null;
+  if(sourceType==="batch" && autoSaveSupported()){
+    try{
+      bulkDirectory=await window.showDirectoryPicker({mode:"readwrite"});
+    }catch(error){
+      if(error.name==="AbortError"){
+        showError("formError","Choose a destination folder to start bulk conversion. No videos were submitted.");
+      }else{
+        showError("formError","The destination folder could not be opened. Reconnect your external drive or allow folder access, then try again.");
+      }
+      return;
+    }
   }
   conversionBusy(true);
   $("convertButton").querySelector("span").textContent=sourceType==="file"?"Uploading…":"Starting…";
@@ -1075,6 +1102,22 @@ async function submitConversion(e){
           quality:Number($("quality").value),rights_confirmed:true})});
       const data=await jsonOrError(response);
       activateBatchContext(data.id);
+      if(bulkDirectory){
+        // The new batch is now active; bind the selected drive to this batch
+        // and start downloading each file as soon as it becomes ready.
+        autoSaveDirectory=bulkDirectory;
+        autoSavePaused=false;
+        autoSaveSavedCount=0;
+        downloadMode="auto";
+        batchDownloadModes.set(data.id,"auto");
+        updateDownloadModeControls();
+        setAutoSaveStatus("Saving this batch to "+bulkDirectory.name+". Keep this tab and drive connected.");
+        void autoSavePump();
+      }else if(!autoSaveSupported()){
+        // Safari and other browsers without the directory picker cannot
+        // select an external drive; retain the existing manual ZIP workflow.
+        changeDownloadMode("manual");
+      }
       rememberConversion("batch",data.id);
       $("convertForm").hidden=true;
       $("jobPanel").hidden=true;
