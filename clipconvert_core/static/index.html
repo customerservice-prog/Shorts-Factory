@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=optional">
   <link rel="stylesheet" href="/assets/site.css?v=20261130-confirmed-save">
-  <script defer src="/assets/main.js?v=20261203-bulk500-drive"></script>
+  <script defer src="/assets/main.js?v=20261203-batch-pages"></script>
 </head>
 <body class="premium-ui">
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div><div class="ambient ambient-c" aria-hidden="true"></div>
@@ -116,6 +116,12 @@
                 <p class="batch-note">One ZIP at a time, up to approximately 1.5 GB. If you change to automatic saving, no ZIP transfer will run at the same time.</p>
               </div>
               <button id="batchOlderOpen" type="button" class="fallback-button" hidden>View earlier batch holding completed videos</button>
+              <p id="batchProcessingDetail" class="batch-live-status" role="status">Checking every video in your batch…</p>
+              <div class="batch-pagination" aria-label="Batch video pages">
+                <button type="button" id="batchPagePrevious" class="fallback-button" disabled>Previous 25</button>
+                <span id="batchPageInfo" aria-live="polite">Loading batch videos…</span>
+                <button type="button" id="batchPageNext" class="fallback-button">Next 25</button>
+              </div>
               <div id="batchRows" class="batch-results"></div>
               <p id="batchError" class="form-error" role="alert" hidden></p>
               <button id="batchStop" type="button" class="fallback-button" hidden>■ Stop batch</button>
