@@ -15,6 +15,11 @@ function harness({basePath=""}={}){
   if(basePath)source=source.replace(/(["'\x60])\/(api|assets)\//g,'$1'+basePath+'/$2/');
   vm.runInNewContext(source+`
     globalThis.convertOnly={uploadForConversion,loadConverterConfig,writePreparedMedia,saveManualDownload,saveAutoVideo,
+      next(mode,previous,busy=false){
+        activeBatchId="b";lastBatchData=previous;manualSaveBusy=busy;
+        startNextConversion(mode);
+        return {activeBatchId,sourceType,format};
+      },
       setFetch(value){fetch=value;},setWait(value){conversionWait=value;},
       cancelManual(){manualSaveAbort?.abort();},
       setAutomatic(directory,bid){autoSaveDirectory=directory;activeBatchId=bid;downloadMode="auto";autoSavePaused=false;},
@@ -159,3 +164,30 @@ function downloadFixture({format="mp4",failure=null,basePath="/clipconvert",zip=
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 require("./test_autosave_reconnect.cjs");
+
+for(const mode of ["batch","youtube"]){
+  const {api,get}=harness();
+  for(const id of ["batchArtist","videoUrl","manualSavePanel"]){
+    get(id).focus=()=>{get(id).focused=true;};
+    get(id).scrollIntoView=()=>{};
+  }
+  get("batchPanel").hidden=false;
+  get("batchUrls").value="old";
+  get("rightsCheck").checked=true;
+  get("convertButton").querySelector=()=>({});
+  get("quality").options=[{value:"192"}];
+  for(const id of ["youtubeSourceButton","batchSourceButton","fileSourceButton","batchCount"]){
+    get(id).classList={toggle(){}};
+    get(id).setAttribute=()=>{};
+  }
+  const previous={format:"mp3",quality:192};
+  assert.equal(api.next(mode,previous,true).activeBatchId,"b");
+  assert.equal(get("batchUrls").value,"old");
+  const result=api.next(mode,previous);
+  assert.equal(result.sourceType,mode);
+  assert.equal(result.activeBatchId,null);
+  assert.equal(get("batchUrls").value,"");
+  assert.equal(get("rightsCheck").checked,false);
+  assert.equal(get("quality").value,"192");
+  assert(get(mode==="batch"?"batchArtist":"videoUrl").focused);
+}

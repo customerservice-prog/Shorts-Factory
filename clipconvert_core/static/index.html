@@ -20,8 +20,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=optional">
-  <link rel="stylesheet" href="/assets/site.css?v=20261130-confirmed-save">
-  <script defer src="/assets/main.js?v=20261203-batch-pages-artist-monitor1"></script>
+  <link rel="stylesheet" href="/assets/site.css?v=20261203-next1">
+  <script defer src="/assets/main.js?v=20261203-batch-pages-artist-next1"></script>
 </head>
 <body class="premium-ui">
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div><div class="ambient ambient-c" aria-hidden="true"></div>
@@ -93,6 +93,10 @@
             <section id="batchPanel" class="job-panel batch-panel" aria-live="polite" hidden>
               <div class="job-label">BATCH CONVERSION</div>
               <h3 id="batchStatus" class="batch-title">Preparing your videos…</h3>
+              <div class="next-actions" id="batchNext" role="group" aria-label="Start another conversion" hidden>
+                <button type="button" id="batchNextBatch">Next batch</button>
+                <button type="button" id="batchNextLink">Convert one link</button>
+              </div>
               <p id="batchSummary" class="batch-summary">Checking the links</p>
               <div class="progress-track" role="progressbar" aria-label="Batch progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="batchProgressTrack"><span id="batchProgressFill"></span></div>
               <p class="batch-identity" id="batchIdentity">Batch: preparing…</p>
@@ -133,6 +137,10 @@
             </section>
             <div id="jobPanel" class="job-panel" aria-live="polite" hidden>
               <div class="job-media"><img id="jobThumbnail" src="" alt="Video thumbnail"><div><div class="job-label">YOUR CONVERSION</div><h3 id="jobTitle">Preparing your video…</h3><p id="jobDetail">Checking the link</p></div></div>
+              <div class="next-actions" id="jobNext" role="group" aria-label="Start another conversion" hidden>
+                <button type="button" id="jobNextLink">Convert one link</button>
+                <button type="button" id="jobNextBatch">Next batch</button>
+              </div>
               <div class="progress-top"><strong id="jobStatus">Working on it…</strong><span id="jobPercent">0%</span></div>
               <div class="progress-track" role="progressbar" aria-label="Conversion progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack"><span id="progressFill"></span></div>
               <div class="job-error" id="jobError" role="alert" hidden></div>
