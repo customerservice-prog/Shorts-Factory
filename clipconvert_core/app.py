@@ -178,7 +178,13 @@ def source_default_title(vid:str)->str:
     return "Facebook video" if is_facebook_source(vid) else "YouTube video"
 
 
-def public(job):
+def queue_positions():
+    waiting=[key for key,job in jobs.items() if job.get("state") in ("queued","working")]
+    waiting.sort(key=lambda key: jobs[key].get("created",0))
+    return {key:index for index,key in enumerate(waiting,1)}
+
+
+def public(job, positions=None):
     fields=("id","state","progress","message","title","thumbnail","duration","format","quality","actual_quality","audio_codec","audio_channels","error","error_code","cancel_requested")
     data={key:job.get(key) for key in fields}
     data["retryable"]=job.get("retryable",True)
@@ -187,9 +193,9 @@ def public(job):
             (job["state"]=="error" and job.get("retryable",True) and int(job.get("retry_count",0))<2)):
         data["retry_url"]="/api/jobs/"+job["id"]+"/retry"
     if job["state"] in ("queued","working"):
-        waiting=[k for k,v in jobs.items() if v.get("state") in ("queued","working")]
-        waiting.sort(key=lambda k: jobs[k].get("created",0))
-        data["queue_position"]=waiting.index(job["id"])+1 if job["id"] in waiting else None
+        if positions is None:
+            positions=queue_positions()
+        data["queue_position"]=positions.get(job["id"])
     if job["state"]=="ready":
         data["download_url"]="/api/download/"+job["id"]
         data["folder_url"]="/api/download/"+job["id"]+"/folder"
@@ -1393,7 +1399,9 @@ def artist_directory(value):
 
 def public_batch(batch:dict)->dict:
     with mutex:
-        items=[public(jobs[jid]) for jid in batch["job_ids"] if jid in jobs]
+        group=[jobs[jid] for jid in batch["job_ids"] if jid in jobs]
+        positions=queue_positions() if any(j["state"] in ("queued","working") for j in group) else {}
+        items=[public(j,positions) for j in group]
         for item in items:
             original_title=item.get("title") or "Video"
             item["display_title"]=original_title

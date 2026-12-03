@@ -70,3 +70,14 @@ async function testArtistFolders(){
   assert.equal(removed,1);
 }
 testArtistFolders().catch(err=>{console.error(err);process.exitCode=1});
+
+{
+  const ctx={};
+  vm.runInNewContext(src.slice(src.indexOf("function allBatchDownloadsConfirmed"),src.indexOf("let transferRetry=null")),ctx);
+  const data={state:"complete",total:2,items:[{state:"downloaded"},{state:"ready"}]};
+  assert(!ctx.allBatchDownloadsConfirmed(data));
+  data.items[1].state="downloaded";
+  assert(ctx.allBatchDownloadsConfirmed(data));
+  data.total=3;
+  assert(!ctx.allBatchDownloadsConfirmed(data));
+}
