@@ -994,6 +994,14 @@ def conversion_error(url:str,exc:Exception)->dict:
                 "http error 503", "http error 504")):
             return {"error":"Facebook is temporarily unavailable to the converter. Wait a moment and retry this video.",
                     "error_code":"facebook_temporary_error","retryable":True}
+    if is_youtube_source(url):
+        if any(term in reason for term in ("private video", "members-only", "age-restricted",
+                "confirm your age", "not available in your country", "removed by the uploader")):
+            return {"error":"YouTube reports a restricted or removed video. Use an authorized source file.",
+                    "error_code":"youtube_restricted","retryable":False}
+        if "page needs to be reloaded" in reason:
+            return {"error":"YouTube asked the converter to reload playback. Try again later or use an authorized source file.",
+                    "error_code":"youtube_reload","retryable":True}
     if is_youtube_source(url) and youtube_access_challenge(exc):
         return {"error":("YouTube is requiring sign-in verification from this server. "
                          "This link cannot be converted here right now. If you have the media file, "
@@ -1385,6 +1393,7 @@ def public_batch(batch:dict)->dict:
         result={"id":batch["id"],"state":batch["state"],"format":batch["format"],
                 "quality":batch["quality"],"total":len(batch["job_ids"]),
                 "processed":done,"succeeded":successes,"failed":sum(i["state"]=="error" for i in items),
+                "recheck_failed":sum(can_recheck(jobs[j]) for j in batch["job_ids"] if j in jobs),
                 "retryable_failed":sum(jobs[jid]["state"]=="error" and jobs[jid].get("retryable",True)
                                        and int(jobs[jid].get("retry_count",0))<2
                                        for jid in batch["job_ids"] if jid in jobs),
@@ -1406,7 +1415,7 @@ def transient_batch_failure(job):
     return (job.get("state")=="error" and job.get("retryable",True)
             and not job.get("cancel_requested")
             and job.get("error_code") in ("conversion_failed","facebook_temporary_error",
-                                          "youtube_verification_required")
+                                          "youtube_verification_required","youtube_reload")
             and not storage_error(job.get("error")))
 
 
@@ -1678,7 +1687,17 @@ def recover_stopped_batch(bid:str):
     return requeue_batch_items(bid, recover_stopped=True)
 
 
-def requeue_batch_items(bid, *, recover_stopped):
+def can_recheck(job):
+    return (transient_batch_failure(job) and job.get("error_code")!="youtube_verification_required"
+            and int(job.get("retry_count",0))==2)
+
+
+@app.post("/api/batches/{bid}/recheck",status_code=202)
+def recheck_batch(bid:str):
+    return requeue_batch_items(bid, recover_stopped=False, recheck=True)
+
+
+def requeue_batch_items(bid, *, recover_stopped, recheck=False):
     with mutex:
         b=batches.get(bid)
         if not b: raise HTTPException(404,"This batch has expired.")
@@ -1695,6 +1714,8 @@ def requeue_batch_items(bid, *, recover_stopped):
             stopped=recover_stopped and item["state"]=="cancelled"
             retry=(item["state"]=="error" and item.get("retryable",True)
                    and int(item.get("retry_count",0))<2)
+            if recheck:
+                retry=can_recheck(item)
             if stopped or retry:
                 items.append(item)
         if not items:
@@ -1702,6 +1723,8 @@ def requeue_batch_items(bid, *, recover_stopped):
         waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
         if waiting+len(items)>MAX_QUEUE_JOBS:
             raise HTTPException(503,"The queue is full.")
+        if recheck:
+            b["cooldown_until"]=max((item.get("ended") or time.time())+600 for item in items)
         for item in items:
             # Stopping a conversion does not spend a failed-video retry.
             attempts=int(item.get("retry_count",0))+int(item["state"]=="error")

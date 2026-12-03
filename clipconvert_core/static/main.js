@@ -1073,6 +1073,11 @@ function updateBatchPanel(data){
   $("batchRetry").dataset.action=resumeMode?"resume":"retry";
   $("batchRetry").hidden=!resumeMode && !(terminal && retryableFailures>0);
   $("batchRetry").textContent=resumeMode?"↻ Resume remaining videos":"↻ Retry only failed videos";
+  if(!resumeMode && terminal && data.state!=="stopped" && !retryableFailures && data.recheck_failed){
+    $("batchRetry").dataset.action="recheck";
+    $("batchRetry").hidden=false;
+    $("batchRetry").textContent="↻ Final recheck of "+data.recheck_failed+" failed · 10-minute cooldown";
+  }
   if(data.state==="stopped"){
     const stopped=Number(data.cancelled||0);
     $("batchRetry").dataset.action="recover";
