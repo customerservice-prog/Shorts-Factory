@@ -432,5 +432,31 @@ async function overflow(page,label) {
     await publicContext.close();
     fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({result:'PASS',submissions:submissions.length,browser:browser.version(),screenshots:fs.readdirSync(out).filter(x=>x.endsWith('.png')),errors},null,2));
     console.log('PASS: public/protected simple automatic branded and convert-only MP3/MP4 flows, presets, preserved cleanup, candidate/crop/timing/caption review, busy/space upload waits and cancellation, and staged-upload reuse without branding.');
+    // Use isolated history and mocked completed transfers. No real conversion.
+    for(const width of [390,1440]){
+      const pane=await browser.newPage({viewport:{width,height:860}});
+      const bid="a".repeat(32), jid="b".repeat(32);
+      const batch={id:bid,state:"complete",format:"mp4",quality:1080,artist_folder:"BULOVA",
+        total:118,succeeded:118,available:0,failed:0,
+        items:Array.from({length:118},(_,i)=>({id:String(i),state:"downloaded",title:"Sample"}))};
+      await pane.route("**/api/batches/"+bid,r=>r.fulfill({json:batch}));
+      await pane.route("**/api/jobs/"+jid,r=>r.fulfill({json:{id:jid,state:"downloaded",title:"Sample",format:"mp4",quality:1080}}));
+      await pane.goto(base+"/clipconvert/",{waitUntil:"domcontentloaded"});
+      await pane.evaluate(id=>rememberConversion("batch",id),bid);
+      for(const panel of ["batch","job"]){
+        for(const target of ["Batch","Link"]){
+          await pane.evaluate(([type,id])=>openSavedConversion(type,id),[panel,panel==="batch"?bid:jid]);
+          const group=pane.locator("#"+panel+"Next");
+          await group.waitFor({state:"visible"});
+          assert((await group.boundingBox()).width<=width);
+          await pane.locator("#"+panel+"Next"+target).click();
+          assert(await pane.locator("#convertForm").isVisible());
+          assert.equal(await pane.evaluate(()=>document.activeElement.id),target==="Batch"?"batchArtist":"videoUrl");
+          assert.equal(await pane.locator("#quality").inputValue(),"1080");
+          assert.equal(await pane.evaluate(()=>historyEntries()[0].id),bid);
+        }
+      }
+      await pane.close();
+    }
   } finally { await browser.close();server.close(); }
 })().catch(error=>{console.error(error);server.close();process.exitCode=1});
