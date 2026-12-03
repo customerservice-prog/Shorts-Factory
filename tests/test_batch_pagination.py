@@ -19,6 +19,14 @@ class BatchPaginationTests(unittest.TestCase):
                 seen.extend(range(start,min(total,start+25)))
             self.assertEqual(seen,list(range(total)))
 
+    def test_windows_safe_output_names_and_fallback(self):
+        self.assertIn("function safeVideoFileParts(item,index)",SCRIPT)
+        self.assertIn("safeParts.folder",SCRIPT)
+        self.assertIn("safeParts.file",SCRIPT)
+        self.assertIn('String(index+1).padStart(3,"0")',SCRIPT)
+        self.assertIn("getFileHandle(\n      String(index+1).padStart(3",SCRIPT)
+        self.assertNotIn('String(index+1).padStart(2,"0")+" - "+videoName',SCRIPT)
+
     def test_all_required_controls_present(self):
         for name in ("batchPagePrevious","batchPageNext","batchPageInfo","batchProcessingDetail"):
             self.assertIn('id="'+name+'"',HTML)
