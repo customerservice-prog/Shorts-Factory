@@ -1427,6 +1427,9 @@ def public_batch(batch:dict)->dict:
                 "workspace_required_mb":BATCH_MP4_WORKSPACE_MB if batch["format"]=="mp4" else MIN_FREE_MB+200,
                 "items":items,"message":batch.get("message",""),
                 "available":available,
+                "waiting_for_queue":bool(batch.get("waiting_for_queue")),
+                "retry_round":max((int(j.get("retry_count",0)) for j in group
+                                   if j["state"] in ("queued","working")),default=0),
                 "cooldown_seconds":max(0,int(batch.get("cooldown_until",0)-time.time())),
                 "storage_free_mb":free_storage_mb(),
                 "download_url":None}
@@ -1465,10 +1468,10 @@ def wait_batch_cooldown(bid, seconds=0):
 
 
 def auto_retry_eligible(j):
-    return (transient_batch_failure(j) and bool(j.get("video_id")) and
-            (not j.get("retry_count",0) or
-             (j.get("retry_count")==1 and j.get("auto_retry_count")==1
-              and j.get("error_code")=="youtube_reload")))
+    # The same predicate drives the worker and the status shown to the user.
+    # Use the existing retry budget, including the final delayed recheck.
+    return (transient_batch_failure(j) and bool(j.get("video_id"))
+            and int(j.get("retry_count",0)) < 3)
 
 
 def queue_delayed_retries(bid):
@@ -1479,14 +1482,19 @@ def queue_delayed_retries(bid):
                 j["state"] in ("working","queued","paused") or
                 (j["state"]=="error" and storage_error(j.get("error"))) for j in group):
             return []
-        # Spend the second regular retry automatically only for an explicit
-        # playback reload after the first automatic attempt. Verification and
-        # other errors keep their existing manual limits.
         candidates=[j for j in group if auto_retry_eligible(j)]
-        waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
-        if not candidates or waiting+len(candidates)>MAX_QUEUE_JOBS:
+        if not candidates:
             return []
-        delay=300 if any(not j.get("retry_count",0) for j in candidates) else 120
+        waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
+        if waiting+len(candidates)>MAX_QUEUE_JOBS:
+            # A different batch filled the queue. Keep this worker alive
+            # without taking a slot or spending a retry. Recheck after restart.
+            batch.update(cooldown_until=time.time()+60,waiting_for_queue=True)
+            STORE.put("batch",bid,batch)
+            return None
+        batch.pop("waiting_for_queue",None)
+        # If requests keep failing, give the source more time between passes.
+        delay=max((300,600,1200)[int(j.get("retry_count",0))] for j in candidates)
         batch["cooldown_until"]=time.time()+delay
         STORE.put("batch",bid,batch)
         for j in candidates:
@@ -1545,6 +1553,9 @@ def convert_batch(batch_id:str)->None:
                     for future in as_completed(futures):
                         future.result()
             pairs=queue_delayed_retries(batch_id)
+            if pairs is None:
+                pairs=[]
+                continue
             if not pairs:
                 break
     except Exception:
@@ -1671,6 +1682,7 @@ def stop_batch(bid:str):
         if batch["state"] in ("complete","partial","failed","stopped"):
             return public_batch(batch)
         batch.pop("cooldown_until",None)
+        batch.pop("waiting_for_queue",None)
         batch["stop_requested"]=True
         batch["state"]="stopped" if batch.get("ended") else "stopping"
         batch["ended"]=batch.get("ended") or (time.time() if batch["state"]=="stopped" else None)
@@ -1729,7 +1741,7 @@ def recover_stopped_batch(bid:str):
 
 
 def can_recheck(job):
-    return transient_batch_failure(job) and int(job.get("retry_count",0))==2
+    return transient_batch_failure(job) and int(job.get("retry_count",0)) in (2,3)
 
 
 @app.post("/api/batches/{bid}/recheck",status_code=202)

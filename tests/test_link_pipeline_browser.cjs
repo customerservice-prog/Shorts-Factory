@@ -457,6 +457,22 @@ async function overflow(page,label) {
           assert.equal(await pane.evaluate(()=>historyEntries()[0].id),bid);
         }
       }
+      // Chrome serializes a real handle. Use its sandboxed storage only.
+      batch.state="working";batch.succeeded=117;batch.items[117].state="queued";
+      await pane.evaluate(async batch=>{
+        const root=await navigator.storage.getDirectory();
+        activateBatchContext(batch.id);autoSavePaused=false;
+        await rememberArtistFolder(batch,root);
+        if(autoSession()!==batch.id)throw Error("No active recovery marker");
+        const saved=await folderRecord(batch.id);
+        if(saved.folder.name!=="BULOVA")throw Error("Saved a parent directory");
+        if(await folderRecord("different-id"))throw Error("Folder leaked to another batch");
+      },batch);
+      await pane.reload({waitUntil:"domcontentloaded"});
+      await pane.waitForFunction(()=>autoSaveDirectory?.name==="BULOVA"&&!autoSavePaused);
+      await pane.locator("#autoSavePause").click();
+      assert.equal(await pane.evaluate(()=>autoSession()),null);
+      await pane.waitForFunction(async id=>!(await folderRecord(id)),bid);
       await pane.close();
     }
   } finally { await browser.close();server.close(); }

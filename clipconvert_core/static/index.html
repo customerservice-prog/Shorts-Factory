@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=optional">
   <link rel="stylesheet" href="/assets/site.css?v=20261203-next1">
-  <script defer src="/assets/main.js?v=20261203-batch-pages-artist-next1"></script>
+  <script defer src="/assets/main.js?v=20261203-batch-pages-artist-resume2"></script>
 </head>
 <body class="premium-ui">
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div><div class="ambient ambient-c" aria-hidden="true"></div>
@@ -69,7 +69,7 @@
                   <span id="batchCount">0 / 500 video links</span>
                   <button id="batchPasteButton" type="button" class="batch-paste">Paste multiple links</button>
                 </div>
-                <p class="source-hint">Convert up to 500 links. When you start a batch, Chrome or Edge will ask where to save the MP3 or MP4 files first (including an external drive). Enter one artist or collection name. All files save directly in that artist folder, including future batches with the same name. Other browsers can use manual ZIP downloads.</p>
+                <p class="source-hint">Convert up to 500 links. When you start a batch, Chrome or Edge will ask where to save the MP3 or MP4 files first (including an external drive). Enter one artist or collection name. All files save directly in that artist folder, including future batches with the same name. For unfinished batches, Chrome can remember the artist folder on this device for 24 hours. Pause automatic downloads to forget it. Other browsers can use manual ZIP downloads.</p>
               </div>
               <div id="uploadSourceArea" hidden>
                 <label class="field-label" for="uploadInput">Choose your video or audio file</label>
@@ -93,6 +93,7 @@
             <section id="batchPanel" class="job-panel batch-panel" aria-live="polite" hidden>
               <div class="job-label">BATCH CONVERSION</div>
               <h3 id="batchStatus" class="batch-title">Preparing your videos…</h3>
+              <button id="batchRetry" type="button" class="fallback-button" hidden>↻ Retry only failed videos</button>
               <div class="next-actions" id="batchNext" role="group" aria-label="Start another conversion" hidden>
                 <button type="button" id="batchNextBatch">Next batch</button>
                 <button type="button" id="batchNextLink">Convert one link</button>
@@ -113,6 +114,7 @@
               <p class="download-mode-hint" id="downloadModeHint" aria-live="polite">Automatic downloads are recommended for batches of 71–100 videos. Choose a folder to begin.</p>
               <div class="autosave-panel" id="autoSavePanel">
                 <p id="autoSaveInfo" class="autosave-info">Choose a folder once. ClipConvert saves videos from this batch only, and frees server space after each confirmed transfer.</p>
+                <button id="autoReconnect" type="button" class="autosave-choose" hidden>Reconnect artist folder</button>
                 <button id="autoSaveChoose" type="button" class="autosave-choose">Choose folder and start automatic downloads</button>
                 <button id="autoSavePause" type="button" class="fallback-button" hidden>Pause automatic downloads</button>
                 <p id="autoSaveStatus" class="autosave-status" aria-live="polite">Waiting for you to choose a folder. Existing completed files are safe.</p>
@@ -132,7 +134,6 @@
               <div id="batchRows" class="batch-results"></div>
               <p id="batchError" class="form-error" role="alert" hidden></p>
               <button id="batchStop" type="button" class="fallback-button" hidden>■ Stop batch</button>
-              <button id="batchRetry" type="button" class="fallback-button" hidden>↻ Retry only failed videos</button>
               <button id="batchReset" type="button" class="start-over" hidden>↶ Convert another batch</button>
             </section>
             <div id="jobPanel" class="job-panel" aria-live="polite" hidden>

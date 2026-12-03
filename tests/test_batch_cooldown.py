@@ -37,11 +37,11 @@ class CooldownTest(unittest.TestCase):
                 j.update(state="ready")
         self.ns["run_queued_conversion"]=run
         self.ns["convert_batch"]("b")
-        self.assertEqual(calls,list(range(2,500))+[2,3,4])
-        self.assertEqual(self.now,1600)
+        self.assertEqual(calls,list(range(2,500))+[2,3,4,4,4])
+        self.assertEqual(self.now,3400)
         self.assertEqual(self.batch["state"],"partial")
         self.assertEqual(self.jobs[0]["state"],"downloaded")
-        self.assertEqual(self.jobs[4]["retry_count"],1)
+        self.assertEqual(self.jobs[4]["retry_count"],3)
 
     def test_stop_during_restored_cooldown(self):
         self.batch.update(cooldown_until=1300)
@@ -53,27 +53,34 @@ class CooldownTest(unittest.TestCase):
         eligible=self.ns["can_recheck"]
         j=dict(state="error",retry_count=2,error_code="youtube_reload")
         self.assertTrue(eligible(j))
-        self.assertFalse(eligible(dict(j,retry_count=3)))
+        self.assertTrue(eligible(dict(j,retry_count=3)))
+        self.assertFalse(eligible(dict(j,retry_count=4)))
         self.assertTrue(eligible(dict(j,error_code="youtube_verification_required")))
         self.assertFalse(eligible(dict(j,error_code="youtube_restricted",retryable=False)))
         self.assertFalse(eligible(dict(j,state="downloaded")))
 
-    def test_reload_retry_is_bounded_and_skips_verification_and_saved_files(self):
+    def test_three_delayed_passes_and_queue_pressure(self):
         for j in self.jobs.values():
             j["state"]="downloaded"
-        for i,code in enumerate(("youtube_reload","youtube_verification_required")):
-            self.jobs[i].update(state="error",error_code=code,retry_count=1,auto_retry_count=1)
         run=self.ns["queue_delayed_retries"]
-        self.assertEqual(run("b"),[(0,"0")])
-        self.assertEqual(self.batch["cooldown_until"],self.now+120)
-        self.assertEqual(self.jobs[0]["retry_count"],2)
+        for attempt,delay in enumerate((300,600,1200),1):
+            for i,code in enumerate(("youtube_reload","youtube_verification_required")):
+                self.jobs[i].update(state="error",error_code=code)
+            self.ns["MAX_QUEUE_JOBS"]=1
+            self.assertIsNone(run("b"))
+            self.assertEqual(self.jobs[0].get("retry_count",0),attempt-1)
+            self.ns["MAX_QUEUE_JOBS"]=512
+            self.assertEqual(run("b"),[(0,"0"),(1,"1")])
+            self.assertEqual(self.batch["cooldown_until"],self.now+delay)
+            self.assertEqual(self.jobs[0]["retry_count"],attempt)
         self.jobs[0].update(state="error",error_code="youtube_reload")
+        self.jobs[1].update(state="downloaded")
         self.assertEqual(run("b"),[])
 
     def test_repeated_verification_slows_requests(self):
         self.batch["job_ids"]=list(range(7))
         def run(i,*args):
-            self.jobs[i].update(state="error",error_code="youtube_verification_required",retry_count=1)
+            self.jobs[i].update(state="error",error_code="youtube_verification_required",retry_count=3)
         self.ns["run_queued_conversion"]=run
         self.ns["convert_batch"]("b")
         self.assertEqual(self.now,1900)
