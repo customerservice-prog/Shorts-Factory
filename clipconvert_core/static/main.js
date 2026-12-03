@@ -84,7 +84,7 @@ function enteredBatchLinks(){
 function updateBatchCount(){
   const entries=enteredBatchLinks();
   const unique=new Set(entries.map(getId).filter(Boolean));
-  $("batchCount").textContent=unique.size+" / 100 unique video links"+
+  $("batchCount").textContent=unique.size+" / 500 unique video links"+
     (entries.length!==unique.size?" ("+entries.length+" lines)":"");
 }
 function setSource(value){
@@ -657,7 +657,7 @@ async function autoSavePump(){
       pendingAutoReceipts.delete(id);
       autoSaveSavedCount++;
     }
-    for(let count=0;count<100 && autoSaveDirectory && !autoSavePaused &&
+    for(let count=0;count<500 && autoSaveDirectory && !autoSavePaused &&
         downloadMode==="auto" && activeBatchId===intendedBatch;count++){
       const target=await findNextAutoSaveVideo();
       if(!target){
@@ -1053,8 +1053,8 @@ async function submitConversion(e){
     if(links.length<2||unique.size<2){
       showError("formError","Paste at least two different YouTube or Facebook video links, one per line.");return;
     }
-    if(links.length>100 || unique.size>100){
-      showError("formError","You can convert up to 100 different video links per batch.");return;
+    if(links.length>500 || unique.size>500){
+      showError("formError","You can convert up to 500 different video links per batch.");return;
     }
     if(links.some(link=>!getId(link))){
       showError("formError","One or more links are invalid. Use public YouTube videos, Facebook videos, or Reels.");return;
