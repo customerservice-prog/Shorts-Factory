@@ -958,9 +958,17 @@ def youtube_output_options(fmt:str,quality:int)->dict:
 
 
 
+def youtube_age_check(reason:str)->bool:
+    return any(term in reason.lower() for term in (
+        "confirm your age", "verify your age", "age-restricted", "age restricted",
+        "age verification required"))
+
+
 def youtube_access_challenge(exc:Exception)->bool:
     """Only retry another public client/network family for access challenges."""
     reason=str(exc).lower()
+    if youtube_age_check(reason):
+        return False
     return any(term in reason for term in (
         "sign in to confirm", "not a bot", "bot verification",
         "this app is not supported", "not available on this app",
@@ -1002,8 +1010,11 @@ def conversion_error(url:str,exc:Exception)->dict:
             return {"error":"Facebook is temporarily unavailable to the converter. Wait a moment and retry this video.",
                     "error_code":"facebook_temporary_error","retryable":True}
     if is_youtube_source(url):
-        if any(term in reason for term in ("private video", "members-only", "age-restricted",
-                "confirm your age", "not available in your country", "removed by the uploader")):
+        if youtube_age_check(reason):
+            return {"error":"YouTube requires age confirmation for this video. Shorts Factory cannot verify your age with YouTube. No file was created.",
+                    "error_code":"youtube_age_restricted","retryable":False}
+        if any(term in reason for term in ("private video", "members-only",
+                "not available in your country", "removed by the uploader")):
             return {"error":"YouTube reports a restricted or removed video. Use an authorized source file.",
                     "error_code":"youtube_restricted","retryable":False}
         if "page needs to be reloaded" in reason:
