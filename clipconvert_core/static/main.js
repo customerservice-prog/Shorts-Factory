@@ -398,7 +398,7 @@ async function saveManualDownload(link,native=false){
 }
 
 const HISTORY_KEY="clipconvert-recent-v1";
-let activeJobId=null,activeBatchId=null;
+let activeJobId=null,activeBatchId=null,lastJobData=null;
 function historyEntries(){
   try{
     const parsed=JSON.parse(localStorage.getItem(HISTORY_KEY)||"[]");
@@ -413,6 +413,7 @@ function rememberConversion(type,id){
   refreshHistory();
 }
 async function openSavedConversion(type,id){
+  $("batchNext").hidden=$("jobNext").hidden=true;
   if(pollTimer)clearTimeout(pollTimer);
   if(batchTimer)clearTimeout(batchTimer);
   $("convertForm").hidden=true;
@@ -1025,6 +1026,8 @@ async function retryBatch(){
 }
 
 function updateProgress(data){
+  lastJobData=data;
+  $("jobNext").hidden=!["ready","downloaded","error","cancelled"].includes(data.state);
   // History and retry reuse this panel. Only a completed job may expose
   // download controls; otherwise a previous job's link can remain visible.
   const ready=data.state==="ready";
@@ -1092,12 +1095,15 @@ function updateProgress(data){
 async function poll(id){
   try{
     const data=await jsonOrError(await fetch("/api/jobs/"+encodeURIComponent(id),{cache:"no-store"}));
+    if(activeJobId!==id)return;
     jobPollErrors=0;
     if(data.state!=="error")showError("jobError","");
     updateProgress(data);
     if(data.state==="queued"||data.state==="working")pollTimer=setTimeout(()=>poll(id),1400);
   }catch(e){
+    if(activeJobId!==id)return;
     if(e.status===404){
+      $("jobNext").hidden=false;
       showError("jobError","This conversion has expired. Please start another.");
       $("jobStatus").textContent="Download expired";
       return;
@@ -1133,10 +1139,11 @@ function makeBatchRow(item,index){
     :item.state==="ready"
     ?"Ready · "+(item.actual_quality||"Best available")+(item.audio_codec==="aac"?" · AAC audio verified":"")
     :item.state==="paused"?"Paused — waiting for server storage to be freed"
+    :item.auto_retry_pending?"Awaiting automatic retry · "+(item.error_code==="youtube_verification_required"?"YouTube requested sign-in verification.":(item.error||"Temporary source error"))
     :item.state==="error"?"Failed · "+(item.error||"Unknown error")
     :item.state==="working"?(item.message||"Converting")+" · "+(item.progress||0)+"%"
     :"Queued — waiting for an available conversion slot";
-  description.className=item.state==="error"?"batch-result-error":"";
+  description.className=item.state==="error"&&!item.auto_retry_pending?"batch-result-error":"";
   info.appendChild(description);
   row.appendChild(info);
   if(downloadMode==="manual" && item.state==="ready" && item.download_url){
@@ -1185,8 +1192,9 @@ function updateBatchPanel(data){
     : terminal
       ? (data.failed?"Batch finished — "+data.failed+" failed":"All videos are ready!")
       : "Converting "+data.total+" videos…";
+  const retryPending=items.filter(item=>item.auto_retry_pending).length;
   $("batchSummary").textContent=data.succeeded+" of "+data.total+" converted · "+
-    (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+data.failed+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
+    (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+(retryPending?retryPending+" awaiting retry · ":"")+(data.failed-retryPending)+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
   // Never omit middle entries: every link is represented in the batch.
   // Only render one numbered page to avoid hundreds of DOM updates per poll.
   if(batchPageBatchId!==data.id){
@@ -1229,6 +1237,7 @@ function updateBatchPanel(data){
   $("batchDownload").textContent=storageBlocked
     ?"↓ Download next group now (ZIP, frees space)"
     :"↓ Download "+readyCount+" ready video"+(readyCount===1?"":"s")+" (ZIP, one click)";
+  $("batchNext").hidden=!terminal || readyCount>0;
   $("batchReset").hidden=!terminal;
   $("batchStop").hidden=!(data.state==="working"||data.state==="stopping"||paused);
   $("batchStop").disabled=data.state==="stopping";
@@ -1278,7 +1287,9 @@ async function pollBatch(id){
     updateBatchPanel(data);
     if(data.state==="working"||data.state==="stopping"||data.state==="paused")batchTimer=setTimeout(()=>pollBatch(id),data.state==="paused"?3500:1500);
   }catch(error){
+    if(activeBatchId!==id)return;
     if(error.status===404){
+      $("batchNext").hidden=false;
       showError("batchError","This batch has expired. Start another batch.");
       $("batchReset").hidden=false;
       return;
@@ -1296,22 +1307,44 @@ async function pollBatch(id){
     }
   }
 }
-function resetBatch(){
+function startNextConversion(mode){
+  const batch=!$("batchPanel").hidden;
+  if(manualSaveBusy||manualSavePending){
+    $("manualSavePanel").scrollIntoView({block:"center"});
+    return;
+  }
+  if(autoSaveAbort||pendingAutoReceipts.size||
+     (batch && !autoSavePaused && autoSaveDirectory && downloadMode==="auto" && lastBatchData?.available)){
+    showError("batchError","Finish saving and confirming the current downloads before starting another conversion.");
+    $("batchError").scrollIntoView({block:"center"});
+    return;
+  }
+  const previous=batch?lastBatchData:lastJobData;
   suspendAutoSaveForNavigation();
-  if(batchTimer)clearTimeout(batchTimer);
-  batchPollErrors=0;
-  $("batchPanel").hidden=true;
+  clearTimeout(batchTimer);clearTimeout(pollTimer);
+  activeBatchId=activeJobId=null;
+  lastBatchData=lastJobData=null;
+  batchPollErrors=jobPollErrors=0;
+  $("batchPanel").hidden=$("jobPanel").hidden=true;
+  $("batchNext").hidden=$("jobNext").hidden=true;
+  $("manualSavePanel").hidden=true;
   $("convertForm").hidden=false;
-  $("batchUrls").value="";
-  $("batchArtist").value="";
-  showArtistPath();
+  $("batchUrls").value=$("batchArtist").value=$("videoUrl").value=$("uploadInput").value="";
+  $("uploadFileName").textContent="Choose a file from your device";
   $("rightsCheck").checked=false;
-  updateBatchCount();
-  showError("batchError","");
-  setSource("batch");
-  window.scrollTo({top:0,behavior:"smooth"});
-  $("batchUrls").focus();
+  showArtistPath();updateBatchCount();
+  showError("batchError","");showError("jobError","");
+  if(previous && ["mp3","mp4"].includes(previous.format)){
+    if(format!==previous.format)setFormat(previous.format);
+    const quality=$("quality"),wanted=String(previous.quality);
+    if(Array.from(quality.options).some(o=>o.value===wanted))quality.value=wanted;
+  }
+  setSource(mode);
+  const input=$(mode==="batch"?"batchArtist":mode==="file"?"uploadInput":"videoUrl");
+  input.focus({preventScroll:true});
+  input.scrollIntoView({block:"center",behavior:"instant"});
 }
+function resetBatch(){startNextConversion("batch");}
 
 async function submitConversion(e){
   e.preventDefault();
@@ -1423,14 +1456,7 @@ async function submitConversion(e){
     $("convertButton").querySelector("span").textContent=sourceType==="batch"?"Convert all videos":"Convert now";
   }
 }
-function resetConverter(){
-  suspendAutoSaveForNavigation();
-  if(pollTimer)clearTimeout(pollTimer);
-  jobPollErrors=0;
-  $("convertForm").hidden=false;$("jobPanel").hidden=true;
-  $("videoUrl").value="";$("uploadInput").value="";$("uploadFileName").textContent="Choose a file from your device";$("rightsCheck").checked=false;
-  showError("formError","");window.scrollTo({top:0,behavior:"smooth"});$("videoUrl").focus();
-}
+function resetConverter(){startNextConversion("youtube");}
 function bookmarklet(fmt){
   const destination=window.location.origin+"/?format="+fmt+"&url=";
   return "javascript:(function(){location.href="+JSON.stringify(destination)+"+encodeURIComponent(location.href)})()";
@@ -1529,6 +1555,10 @@ document.addEventListener("DOMContentLoaded",()=>{
   });
   $("batchPagePrevious").addEventListener("click",()=>showBatchPage(batchPage-1));
   $("batchPageNext").addEventListener("click",()=>showBatchPage(batchPage+1));
+  for(const panel of ["batch","job"]){
+    $(panel+"NextBatch").addEventListener("click",resetBatch);
+    $(panel+"NextLink").addEventListener("click",resetConverter);
+  }
   $("batchReset").addEventListener("click",resetBatch);
   $("batchRetry").addEventListener("click",retryBatch);
   $("batchOlderOpen").addEventListener("click",()=>{
@@ -1578,11 +1608,9 @@ document.addEventListener("DOMContentLoaded",()=>{
     showError("formError","");
   });
   $("uploadFallbackButton").addEventListener("click",()=>{
-    resetConverter();
-    setSource("file");
-    $("uploadInput").focus();
+    startNextConversion("file");
   });
-  $("resetButton").addEventListener("click",resetConverter);
+  $("resetButton").addEventListener("click",()=>startNextConversion(sourceType==="file"?"file":"youtube"));
   $("pasteButton").addEventListener("click",async()=>{
     try{$("videoUrl").value=await navigator.clipboard.readText();$("videoUrl").focus();showError("formError","");}
     catch{showError("formError","Clipboard access is unavailable. Paste the link using Ctrl+V or long-press.");}

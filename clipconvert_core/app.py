@@ -1402,6 +1402,10 @@ def public_batch(batch:dict)->dict:
         group=[jobs[jid] for jid in batch["job_ids"] if jid in jobs]
         positions=queue_positions() if any(j["state"] in ("queued","working") for j in group) else {}
         items=[public(j,positions) for j in group]
+        if batch["state"]=="working" and not batch.get("stop_requested"):
+            for item,job in zip(items,group):
+                if auto_retry_eligible(job):
+                    item["auto_retry_pending"]=True
         for item in items:
             original_title=item.get("title") or "Video"
             item["display_title"]=original_title
@@ -1460,6 +1464,13 @@ def wait_batch_cooldown(bid, seconds=0):
         time.sleep(min(1,remaining))
 
 
+def auto_retry_eligible(j):
+    return (transient_batch_failure(j) and bool(j.get("video_id")) and
+            (not j.get("retry_count",0) or
+             (j.get("retry_count")==1 and j.get("auto_retry_count")==1
+              and j.get("error_code")=="youtube_reload")))
+
+
 def queue_delayed_retries(bid):
     with mutex:
         batch=batches[bid]
@@ -1471,10 +1482,7 @@ def queue_delayed_retries(bid):
         # Spend the second regular retry automatically only for an explicit
         # playback reload after the first automatic attempt. Verification and
         # other errors keep their existing manual limits.
-        candidates=[j for j in group if transient_batch_failure(j) and j.get("video_id")
-                    and (not j.get("retry_count",0) or
-                         (j.get("retry_count")==1 and j.get("auto_retry_count")==1
-                          and j.get("error_code")=="youtube_reload"))]
+        candidates=[j for j in group if auto_retry_eligible(j)]
         waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
         if not candidates or waiting+len(candidates)>MAX_QUEUE_JOBS:
             return []
@@ -1508,10 +1516,12 @@ def convert_batch(batch_id:str)->None:
         while wait_batch_cooldown(batch_id):
             if fmt=="mp4":
                 # Limit workspace to one 4K file and its AAC conversion at a time.
-                streak=0
+                streak=verification_streak=0
                 for jid,vid in pairs:
-                    if streak==3 or (streak>3 and streak%20==0):
-                        if not wait_batch_cooldown(batch_id,300):
+                    # Back off sooner if a second group of public requests
+                    # still requires verification. Do not alter authentication.
+                    if verification_streak==6 or streak==3 or (streak>3 and streak%20==0):
+                        if not wait_batch_cooldown(batch_id,600 if verification_streak==6 else 300):
                             break
                     with mutex:
                         if batches.get(batch_id,{}).get("stop_requested"):
@@ -1522,7 +1532,9 @@ def convert_batch(batch_id:str)->None:
                         break
                     run_queued_conversion(jid,vid,fmt,quality)
                     with mutex:
-                        streak=streak+1 if transient_batch_failure(jobs.get(jid,{})) else 0
+                        job=jobs.get(jid,{})
+                        streak=streak+1 if transient_batch_failure(job) else 0
+                        verification_streak=verification_streak+1 if job.get("error_code")=="youtube_verification_required" else 0
                         if jobs.get(jid,{}).get("state")=="paused":
                             break
             else:

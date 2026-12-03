@@ -8,7 +8,7 @@ from unittest.mock import Mock
 class CooldownTest(unittest.TestCase):
     def setUp(self):
         path = Path(__file__).resolve().parents[1]/"clipconvert_core"/"app.py"
-        names = {"can_recheck","convert_batch","wait_batch_cooldown","queue_delayed_retries","transient_batch_failure"}
+        names = {"auto_retry_eligible","can_recheck","convert_batch","wait_batch_cooldown","queue_delayed_retries","transient_batch_failure"}
         funcs = [n for n in ast.parse(path.read_text(encoding="utf-8")).body
                  if getattr(n,"name",None) in names]
         self.jobs = {i:dict(id=i,video_id=str(i),state="queued") for i in range(500)}
@@ -69,3 +69,12 @@ class CooldownTest(unittest.TestCase):
         self.assertEqual(self.jobs[0]["retry_count"],2)
         self.jobs[0].update(state="error",error_code="youtube_reload")
         self.assertEqual(run("b"),[])
+
+    def test_repeated_verification_slows_requests(self):
+        self.batch["job_ids"]=list(range(7))
+        def run(i,*args):
+            self.jobs[i].update(state="error",error_code="youtube_verification_required",retry_count=1)
+        self.ns["run_queued_conversion"]=run
+        self.ns["convert_batch"]("b")
+        self.assertEqual(self.now,1900)
+        self.assertEqual(self.batch["state"],"failed")
