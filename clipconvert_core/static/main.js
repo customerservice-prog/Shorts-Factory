@@ -1139,10 +1139,11 @@ function makeBatchRow(item,index){
     :item.state==="ready"
     ?"Ready · "+(item.actual_quality||"Best available")+(item.audio_codec==="aac"?" · AAC audio verified":"")
     :item.state==="paused"?"Paused — waiting for server storage to be freed"
+    :item.auto_retry_pending?"Awaiting automatic retry · "+(item.error_code==="youtube_verification_required"?"YouTube requested sign-in verification.":(item.error||"Temporary source error"))
     :item.state==="error"?"Failed · "+(item.error||"Unknown error")
     :item.state==="working"?(item.message||"Converting")+" · "+(item.progress||0)+"%"
     :"Queued — waiting for an available conversion slot";
-  description.className=item.state==="error"?"batch-result-error":"";
+  description.className=item.state==="error"&&!item.auto_retry_pending?"batch-result-error":"";
   info.appendChild(description);
   row.appendChild(info);
   if(downloadMode==="manual" && item.state==="ready" && item.download_url){
@@ -1191,8 +1192,9 @@ function updateBatchPanel(data){
     : terminal
       ? (data.failed?"Batch finished — "+data.failed+" failed":"All videos are ready!")
       : "Converting "+data.total+" videos…";
+  const retryPending=items.filter(item=>item.auto_retry_pending).length;
   $("batchSummary").textContent=data.succeeded+" of "+data.total+" converted · "+
-    (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+data.failed+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
+    (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+(retryPending?retryPending+" awaiting retry · ":"")+(data.failed-retryPending)+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
   // Never omit middle entries: every link is represented in the batch.
   // Only render one numbered page to avoid hundreds of DOM updates per poll.
   if(batchPageBatchId!==data.id){

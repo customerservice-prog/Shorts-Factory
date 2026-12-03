@@ -439,6 +439,7 @@ async function overflow(page,label) {
       const batch={id:bid,state:"complete",format:"mp4",quality:1080,artist_folder:"BULOVA",
         total:118,succeeded:118,available:0,failed:0,
         items:Array.from({length:118},(_,i)=>({id:String(i),state:"downloaded",title:"Sample"}))};
+      await pane.route("**/api/config",r=>r.fulfill({json:{max_duration_seconds:10800,max_upload_bytes:8589934592,chunk_bytes:8388608}}));
       await pane.route("**/api/batches/"+bid,r=>r.fulfill({json:batch}));
       await pane.route("**/api/jobs/"+jid,r=>r.fulfill({json:{id:jid,state:"downloaded",title:"Sample",format:"mp4",quality:1080}}));
       await pane.goto(base+"/clipconvert/",{waitUntil:"domcontentloaded"});
