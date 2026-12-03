@@ -474,6 +474,11 @@ function showBatchPage(page){
   if(lastBatchData)updateBatchPanel(lastBatchData);
 }
 
+function batchDestination(root,batch){
+  const label=/^[\\/]*$/.test(root.name||"")?"Selected drive":root.name;
+  const artist=batch?.artist_folder||("Batch-"+(batch?.id||activeBatchId||"").slice(0,8));
+  return [label,...artistPath(root,artist)].join(" / ");
+}
 function updateDownloadModeControls(){
   const automatic=downloadMode==="auto";
   $("modeAuto").classList.toggle("selected",automatic);
@@ -483,9 +488,11 @@ function updateDownloadModeControls(){
   $("modeAuto").disabled=!autoSaveSupported();
   $("autoSavePanel").hidden=!automatic;
   $("manualDownloadPanel").hidden=automatic;
-  $("downloadModeHint").textContent=automatic
+  $("downloadModeHint").textContent=allBatchDownloadsConfirmed(lastBatchData)
+    ? "All download receipts confirmed. No files remain on the server for this batch."
+    : automatic
     ?(autoSaveDirectory
-      ? "Saving this batch to "+[autoSaveDirectory.name,...artistPath(autoSaveDirectory,lastBatchData?.artist_folder||("Batch-"+(activeBatchId||"").slice(0,8)))].join(" / ")+". Keep this tab open; the browser must finish each video before server cleanup."
+      ? "Saving this batch to "+batchDestination(autoSaveDirectory,lastBatchData)+". Keep this tab open; the browser must finish each video before server cleanup."
       : "Recommended for large batches. Choose a folder once to start saving completed videos from this batch only.")
     :"Manual ZIP mode: download one group at a time. Automatic saving is paused for this batch.";
   updateAutoSaveControls();
@@ -541,7 +548,11 @@ function setAutoSaveStatus(message){
 }
 function updateAutoSaveControls(){
   $("autoSaveChoose").textContent=autoSaveDirectory?"Change download folder":"Choose folder and start automatic downloads";
-  $("autoSavePause").hidden=!autoSaveDirectory;
+  const finished=allBatchDownloadsConfirmed(lastBatchData);
+  $("autoSaveChoose").hidden=finished;
+  $("autoSaveInfo").hidden=finished;
+  $("autoSavePause").hidden=finished||!autoSaveDirectory;
+  if(finished)setAutoSaveStatus("All "+lastBatchData.total+" downloads confirmed. You can close this tab.");
   $("autoSavePause").textContent=autoSavePaused?"Resume automatic downloads":"Pause automatic downloads";
   $("autoSaveInfo").textContent=autoSaveDirectory
     ?"Saving to the selected folder while this tab stays open. Files are removed from ClipConvert only after the browser finishes saving them."
@@ -826,6 +837,10 @@ async function saveAutoVideo(target){
     if(autoSaveAbort===controller)autoSaveAbort=null;
   }
 }
+function allBatchDownloadsConfirmed(data){
+  return data?.state==="complete" && data.total>0 && data.items?.length===data.total &&
+    data.items.every(item=>item.state==="downloaded");
+}
 let transferRetry=null;
 function deferTransfer(error,bid){
   const temporary=error.retryableTransfer || [408,429].includes(error.status) ||
@@ -860,14 +875,17 @@ async function autoSavePump(){
       if(!target){
         if(activeBatchId!==intendedBatch||autoSavePaused)break;
         transferRetry=null;
-        if(lastBatchData?.state==="complete" && lastBatchData.items.length===lastBatchData.total &&
-           lastBatchData.items.every(item=>item.state==="downloaded")){
+        if(allBatchDownloadsConfirmed(lastBatchData)){
           setAutoSaveStatus("All "+lastBatchData.total+" downloads confirmed. You can close this tab.");
           autoSavePaused=true;
           updateAutoSaveControls();
           break;
         }
-        setAutoSaveStatus(autoSaveSavedCount+" saved from batch "+intendedBatch.slice(0,8)+". Waiting for more completed videos. Keep this tab open.");
+        const saved=lastBatchData?.items?.filter(i=>i.state==="downloaded").length??autoSaveSavedCount;
+        const ended=["partial","failed","stopped"].includes(lastBatchData?.state);
+        setAutoSaveStatus(saved+" saved from batch "+intendedBatch.slice(0,8)+". "+
+          (ended?"No transfers pending. Review the unfinished videos below.":
+            "Waiting for more completed videos. Keep this tab open."));
         break;
       }
       try{
@@ -1139,7 +1157,7 @@ function updateBatchPanel(data){
   if(activeBatchId && data.id!==activeBatchId)return;
   lastBatchData=data;
   $("batchIdentity").textContent="Current batch: "+data.id.slice(0,8)+" · "+data.total+
-    " videos · "+data.format.toUpperCase();
+    " videos · "+data.format.toUpperCase()+(data.artist_folder?" · "+data.artist_folder:"");
   updateDownloadModeControls();
   const terminal=["complete","partial","failed","stopped"].includes(data.state);
   const paused=data.state==="paused";
@@ -1152,7 +1170,9 @@ function updateBatchPanel(data){
   const hadStorageFailures=/storage (is )?full|storage full/i.test(data.message||"") ||
     items.some(item=>item.state==="error"&&/storage (is )?full|not enough storage/i.test(item.error||""));
   const storageBlocked=Number(data.storage_free_mb??99999)<Number(data.workspace_required_mb??1200);
-  $("batchStatus").textContent=paused
+  $("batchStatus").textContent=allBatchDownloadsConfirmed(data)
+    ? "All "+data.total+" downloads confirmed"+(data.artist_folder?" · "+data.artist_folder:"")
+    : paused
     ? "Storage almost full — batch paused safely"
     : data.state==="stopped"
     ? "Batch stopped — completed videos are safe"

@@ -178,7 +178,13 @@ def source_default_title(vid:str)->str:
     return "Facebook video" if is_facebook_source(vid) else "YouTube video"
 
 
-def public(job):
+def queue_positions():
+    waiting=[key for key,job in jobs.items() if job.get("state") in ("queued","working")]
+    waiting.sort(key=lambda key: jobs[key].get("created",0))
+    return {key:index for index,key in enumerate(waiting,1)}
+
+
+def public(job, positions=None):
     fields=("id","state","progress","message","title","thumbnail","duration","format","quality","actual_quality","audio_codec","audio_channels","error","error_code","cancel_requested")
     data={key:job.get(key) for key in fields}
     data["retryable"]=job.get("retryable",True)
@@ -187,9 +193,9 @@ def public(job):
             (job["state"]=="error" and job.get("retryable",True) and int(job.get("retry_count",0))<2)):
         data["retry_url"]="/api/jobs/"+job["id"]+"/retry"
     if job["state"] in ("queued","working"):
-        waiting=[k for k,v in jobs.items() if v.get("state") in ("queued","working")]
-        waiting.sort(key=lambda k: jobs[k].get("created",0))
-        data["queue_position"]=waiting.index(job["id"])+1 if job["id"] in waiting else None
+        if positions is None:
+            positions=queue_positions()
+        data["queue_position"]=positions.get(job["id"])
     if job["state"]=="ready":
         data["download_url"]="/api/download/"+job["id"]
         data["folder_url"]="/api/download/"+job["id"]+"/folder"
@@ -1393,7 +1399,9 @@ def artist_directory(value):
 
 def public_batch(batch:dict)->dict:
     with mutex:
-        items=[public(jobs[jid]) for jid in batch["job_ids"] if jid in jobs]
+        group=[jobs[jid] for jid in batch["job_ids"] if jid in jobs]
+        positions=queue_positions() if any(j["state"] in ("queued","working") for j in group) else {}
+        items=[public(j,positions) for j in group]
         for item in items:
             original_title=item.get("title") or "Video"
             item["display_title"]=original_title
@@ -1460,16 +1468,23 @@ def queue_delayed_retries(bid):
                 j["state"] in ("working","queued","paused") or
                 (j["state"]=="error" and storage_error(j.get("error"))) for j in group):
             return []
-        # Use the first of the existing two retries. Leave the second manual.
-        candidates=[j for j in group if transient_batch_failure(j)
-                    and not j.get("retry_count",0) and j.get("video_id")]
+        # Spend the second regular retry automatically only for an explicit
+        # playback reload after the first automatic attempt. Verification and
+        # other errors keep their existing manual limits.
+        candidates=[j for j in group if transient_batch_failure(j) and j.get("video_id")
+                    and (not j.get("retry_count",0) or
+                         (j.get("retry_count")==1 and j.get("auto_retry_count")==1
+                          and j.get("error_code")=="youtube_reload"))]
         waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
         if not candidates or waiting+len(candidates)>MAX_QUEUE_JOBS:
             return []
-        batch["cooldown_until"]=time.time()+300
+        delay=300 if any(not j.get("retry_count",0) for j in candidates) else 120
+        batch["cooldown_until"]=time.time()+delay
         STORE.put("batch",bid,batch)
         for j in candidates:
-            j.update(state="queued",retry_count=1,progress=0,ended=None,error=None,
+            attempt=int(j.get("retry_count",0))+1
+            j.update(state="queued",retry_count=attempt,auto_retry_count=attempt,
+                     progress=0,ended=None,error=None,
                      error_code=None,message="Waiting for automatic retry")
             save_job(j["id"],True)
         return [(j["id"],j["video_id"]) for j in candidates]
