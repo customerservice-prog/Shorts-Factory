@@ -1608,7 +1608,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   $("uploadFallbackButton").addEventListener("click",()=>{
     startNextConversion("file");
   });
-  $("resetButton").addEventListener("click",resetConverter);
+  $("resetButton").addEventListener("click",()=>startNextConversion(sourceType==="file"?"file":"youtube"));
   $("pasteButton").addEventListener("click",async()=>{
     try{$("videoUrl").value=await navigator.clipboard.readText();$("videoUrl").focus();showError("formError","");}
     catch{showError("formError","Clipboard access is unavailable. Paste the link using Ctrl+V or long-press.");}
