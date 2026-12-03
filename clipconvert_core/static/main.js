@@ -419,7 +419,7 @@ async function openSavedConversion(type,id){
   $("convertForm").hidden=true;
   if(type==="batch"){
     $("jobPanel").hidden=true;$("batchPanel").hidden=false;
-    activateBatchContext(id);pollBatch(id);
+    activateBatchContext(id);restoreId=id;pollBatch(id);
   }else{
     suspendAutoSaveForNavigation();
     $("batchPanel").hidden=true;$("jobPanel").hidden=false;
@@ -502,6 +502,7 @@ function changeDownloadMode(nextMode){
   if(nextMode==="auto" && !autoSaveSupported())return;
   if(nextMode===downloadMode)return;
   if(nextMode==="manual"){
+    forgetFolder(activeBatchId);
     autoSavePaused=true;
     if(autoSaveAbort)autoSaveAbort.abort();
     setAutoSaveStatus("Automatic downloads paused. Completed files remain available.");
@@ -516,8 +517,112 @@ function changeDownloadMode(nextMode){
   updateDownloadModeControls();
   if(lastBatchData)updateBatchPanel(lastBatchData);
 }
+// Keep only the artist subdirectory for an unfinished batch on this device.
+// A handle is not a grant. Never request permission without a user click.
+const resumeKey="clipconvert-active-auto-v1";
+let folderEpoch=0,reconnectHandle=null,restoreId=null,finishedId=null;
+function autoSession(value){
+  try{
+    if(value===null)sessionStorage.removeItem(resumeKey);
+    else if(value)sessionStorage.setItem(resumeKey,value);
+    return sessionStorage.getItem(resumeKey);
+  }catch{return null;}
+}
+async function folderRecord(id,record){
+  const db=await new Promise((resolve,reject)=>{
+    const req=indexedDB.open("clipconvert-artists",1);
+    req.onupgradeneeded=()=>req.result.createObjectStore("folders");
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+  try{
+    return await new Promise((resolve,reject)=>{
+      const tx=db.transaction("folders","readwrite"),store=tx.objectStore("folders");
+      let found=null;
+      if(id===null)store.clear();
+      else if(record===null)store.delete(id);
+      else if(record)store.put(record,id);
+      const cursor=store.openCursor();
+      cursor.onsuccess=()=>{
+        const c=cursor.result;
+        if(!c)return;
+        if(!(c.value.until>Date.now()))c.delete();
+        else if(c.key===id)found=c.value;
+        c.continue();
+      };
+      tx.oncomplete=()=>resolve(found);
+      tx.onabort=()=>reject(tx.error);
+    });
+  }finally{db.close();}
+}
+function cancelFolderRestore(){
+  ++folderEpoch;restoreId=null;reconnectHandle=null;
+  $("autoReconnect").hidden=true;
+  autoSession(null);
+}
+function forgetFolder(id){
+  cancelFolderRestore();
+  if(id)void folderRecord(id,null).catch(()=>{});
+}
+async function rememberArtistFolder(data,root){
+  if(!root || !data?.artist_folder || data.id!==activeBatchId)return;
+  const epoch=++folderEpoch;
+  reconnectHandle=null;restoreId=null;$("autoReconnect").hidden=true;
+  try{
+    let dest=root;
+    for(const part of artistPath(root,data.artist_folder))
+      dest=await dest.getDirectoryHandle(part,{create:true});
+    if(epoch!==folderEpoch || data.id!==activeBatchId || autoSavePaused)return;
+    if(dest.name.toLowerCase()!==data.artist_folder.toLowerCase())return;
+    await folderRecord(data.id,{artist:data.artist_folder,folder:dest,until:Date.now()+86400000});
+    if(epoch===folderEpoch)autoSession(data.id);
+  }catch{} // Normal saving still works if browser storage is disabled.
+}
+function canReconnect(id,epoch){
+  return id===activeBatchId && epoch===folderEpoch && downloadMode==="auto" &&
+    !autoSaveDirectory && !$("batchPanel").hidden && !allBatchDownloadsConfirmed(lastBatchData) &&
+    !["stopped","stopping"].includes(lastBatchData?.state);
+}
+function reconnectArtist(id,epoch,handle){
+  if(!canReconnect(id,epoch))return;
+  autoSaveDirectory=handle;autoSavePaused=false;
+  autoSaveSavedCount=lastBatchData.items.filter(x=>x.state==="downloaded").length;
+  void rememberArtistFolder(lastBatchData,handle);
+  updateDownloadModeControls();
+  void autoSavePump();
+}
+async function restoreArtistFolder(data){
+  const epoch=folderEpoch,id=data.id;
+  if(!canReconnect(id,epoch)||!autoSaveSupported()||!data.artist_folder)return;
+  try{
+    const record=await folderRecord(id);
+    if(!record||record.artist!==data.artist_folder||
+       record.folder.name.toLowerCase()!==record.artist.toLowerCase())return;
+    const permission=await record.folder.queryPermission({mode:"readwrite"});
+    if(!canReconnect(id,epoch))return;
+    if(permission==="granted")reconnectArtist(id,epoch,record.folder);
+    else if(permission==="prompt"){
+      reconnectHandle={id,epoch,handle:record.folder};
+      $("autoReconnect").textContent="Reconnect "+record.artist+" and resume";
+      $("autoReconnect").hidden=false;
+      setAutoSaveStatus("Chrome needs permission to resume saving in the same artist folder.");
+    }
+  }catch{} // Missing drive, unsupported browser, or revoked handle.
+}
+async function approveReconnect(){
+  if(!reconnectHandle)return;
+  const {id,epoch,handle}=reconnectHandle;
+  try{
+    if(await handle.requestPermission({mode:"readwrite"})==="granted"){
+      reconnectArtist(id,epoch,handle);return;
+    }
+  }catch{}
+  if(canReconnect(id,epoch))setAutoSaveStatus("Reconnect the drive or choose the folder again.");
+}
+
 function activateBatchContext(id){
   if(activeBatchId!==id){
+    cancelFolderRestore();autoSaveDirectory=null;finishedId=null;
     if(autoSaveAbort)autoSaveAbort.abort();
     autoSavePaused=true; // Do not save an old batch after the user navigates away.
     autoSaveSavedCount=0;
@@ -529,6 +634,7 @@ function activateBatchContext(id){
   if(autoSaveDirectory) setAutoSaveStatus("Batch "+id.slice(0,8)+" selected. Click Resume auto-save to save this batch, or change folders.");
 }
 function suspendAutoSaveForNavigation(){
+  cancelFolderRestore();
   autoSavePaused=true;
   if(autoSaveAbort)autoSaveAbort.abort();
   updateAutoSaveControls();
@@ -566,13 +672,17 @@ async function chooseAutoSaveDirectory(){
   }
   try{
     // Browser permission must be requested directly from the user's click.
+    const id=activeBatchId;
     const chosen=await window.showDirectoryPicker({mode:"readwrite"});
+    if(id!==activeBatchId)return;
+    forgetFolder(id);
     autoSaveDirectory=chosen;
     if(activeBatchId)batchDownloadModes.set(activeBatchId,"auto");
     downloadMode="auto";
     autoSavePaused=false;
     autoSaveSavedCount=0;
     updateDownloadModeControls();
+    void rememberArtistFolder(lastBatchData,chosen);
     setAutoSaveStatus("Folder selected: "+chosen.name+". Saving videos from batch "+activeBatchId?.slice(0,8)+" only…");
     void autoSavePump();
   }catch(error){
@@ -1163,6 +1273,11 @@ function makeBatchRow(item,index){
 function updateBatchPanel(data){
   if(activeBatchId && data.id!==activeBatchId)return;
   lastBatchData=data;
+  if(allBatchDownloadsConfirmed(data)&&finishedId!==data.id){
+    finishedId=data.id;forgetFolder(data.id);
+  }else if(restoreId===data.id){
+    restoreId=null;void restoreArtistFolder(data);
+  }
   $("batchIdentity").textContent="Current batch: "+data.id.slice(0,8)+" · "+data.total+
     " videos · "+data.format.toUpperCase()+(data.artist_folder?" · "+data.artist_folder:"");
   updateDownloadModeControls();
@@ -1186,7 +1301,9 @@ function updateBatchPanel(data){
     : data.state==="stopping"
       ? "Stopping unfinished videos…"
     : data.cooldown_seconds>0
-    ? "Source requests paused — automatic retry in "+data.cooldown_seconds+" seconds"
+    ? (data.waiting_for_queue?"Waiting for queue space":data.retry_round>3?"Requested final recheck":data.retry_round?
+        "Automatic retry "+data.retry_round+" of 3":"Waiting before the next source request")+
+        " · resumes in "+Math.floor(data.cooldown_seconds/60)+"m "+data.cooldown_seconds%60+"s"
     : storageBlocked
     ? "Storage full — "+(data.available??data.succeeded)+" videos available for download"
     : terminal
@@ -1289,6 +1406,7 @@ async function pollBatch(id){
   }catch(error){
     if(activeBatchId!==id)return;
     if(error.status===404){
+      forgetFolder(id);
       $("batchNext").hidden=false;
       showError("batchError","This batch has expired. Start another batch.");
       $("batchReset").hidden=false;
@@ -1414,6 +1532,7 @@ async function submitConversion(e){
         autoSaveSavedCount=0;
         downloadMode="auto";
         batchDownloadModes.set(data.id,"auto");
+        void rememberArtistFolder(data,bulkDirectory);
         updateDownloadModeControls();
         setAutoSaveStatus("Saving this batch to "+bulkDirectory.name+". Keep this tab and drive connected.");
         void autoSavePump();
@@ -1567,9 +1686,12 @@ document.addEventListener("DOMContentLoaded",()=>{
   });
   $("modeAuto").addEventListener("click",()=>changeDownloadMode("auto"));
   $("modeManual").addEventListener("click",()=>changeDownloadMode("manual"));
+  $("autoReconnect").addEventListener("click",approveReconnect);
   $("autoSaveChoose").addEventListener("click",chooseAutoSaveDirectory);
   $("autoSavePause").addEventListener("click",()=>{
     autoSavePaused=!autoSavePaused;
+    if(autoSavePaused)forgetFolder(activeBatchId);
+    else void rememberArtistFolder(lastBatchData,autoSaveDirectory);
     if(autoSavePaused&&autoSaveAbort)autoSaveAbort.abort();
     updateAutoSaveControls();
     setAutoSaveStatus(autoSavePaused
@@ -1587,6 +1709,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   $("jobStop").addEventListener("click",stopSingle);
   $("retryVideoButton").addEventListener("click",retrySingle);
   $("historyClear").addEventListener("click",()=>{
+    cancelFolderRestore();void folderRecord(null).catch(()=>{});
     try{localStorage.removeItem(HISTORY_KEY)}catch{}
     $("historySection").hidden=true;$("historyList").replaceChildren();
   });
@@ -1635,5 +1758,8 @@ document.addEventListener("DOMContentLoaded",()=>{
   if(path==="/" && /^[a-f0-9]{32}$/.test(linkedJob||"")){
     rememberConversion("job",linkedJob);
     void openSavedConversion("job",linkedJob);
+  }else if(path==="/" && !params.has("url") && autoSession() &&
+           historyEntries().some(e=>e.type==="batch"&&e.id===autoSession())){
+    void openSavedConversion("batch",autoSession());
   }
 });
