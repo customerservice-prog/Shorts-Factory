@@ -54,5 +54,6 @@ class CooldownTest(unittest.TestCase):
         j=dict(state="error",retry_count=2,error_code="youtube_reload")
         self.assertTrue(eligible(j))
         self.assertFalse(eligible(dict(j,retry_count=3)))
-        self.assertFalse(eligible(dict(j,error_code="youtube_verification_required")))
+        self.assertTrue(eligible(dict(j,error_code="youtube_verification_required")))
+        self.assertFalse(eligible(dict(j,error_code="youtube_restricted",retryable=False)))
         self.assertFalse(eligible(dict(j,state="downloaded")))

@@ -1688,8 +1688,7 @@ def recover_stopped_batch(bid:str):
 
 
 def can_recheck(job):
-    return (transient_batch_failure(job) and job.get("error_code")!="youtube_verification_required"
-            and int(job.get("retry_count",0))==2)
+    return transient_batch_failure(job) and int(job.get("retry_count",0))==2
 
 
 @app.post("/api/batches/{bid}/recheck",status_code=202)
