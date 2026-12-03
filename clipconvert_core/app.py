@@ -1316,9 +1316,31 @@ def free_storage_mb():
     except OSError:
         return 0
 
+def safe_batch_title_for_legacy_browser(title:str)->str:
+    """Display-compatible file stem for an already open Windows browser tab.
+
+    Old converter scripts use the API title directly for folder names. Keep
+    the full original title separately, but normalize the public batch title
+    to prevent a single unusual source title from halting automatic saving.
+    """
+    import unicodedata
+    value=unicodedata.normalize("NFKD",str(title or "Video"))
+    value=value.encode("ascii","ignore").decode("ascii")
+    value=re.sub(r"[^A-Za-z0-9 _-]+","_",value)
+    value=re.sub(r"\s+"," ",value).strip(" ._-")
+    value=value[:48].rstrip(" ._-") or "Video"
+    if re.match(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:$|[. ])",value,re.I):
+        value="Video "+value
+    return value
+
+
 def public_batch(batch:dict)->dict:
     with mutex:
         items=[public(jobs[jid]) for jid in batch["job_ids"] if jid in jobs]
+        for item in items:
+            original_title=item.get("title") or "Video"
+            item["display_title"]=original_title
+            item["title"]=safe_batch_title_for_legacy_browser(original_title)
         done=sum(i["state"] in ("ready","downloaded","error","cancelled") for i in items)
         paused=sum(i["state"]=="paused" for i in items)
         successes=sum(i["state"] in ("ready","downloaded") for i in items)
