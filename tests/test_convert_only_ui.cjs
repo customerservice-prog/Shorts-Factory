@@ -34,7 +34,7 @@ function downloadFixture({format="mp4",failure=null,basePath="/clipconvert",zip=
     async seek(offset){events.push("seek:"+offset);position=offset;},async truncate(bytes){events.push("truncate:"+bytes);size=bytes;},
     async close(){events.push("close");if(failure==="disk")throw new Error("Disk full");assert.equal(size,total);assert.equal(position,total);},
     async abort(){events.push("abort");}};
-  const handle={async createWritable(){events.push("writer");return writer;}};
+  const handle={async getFile(){return {size};},async createWritable(){events.push("writer");return writer;}};
   window.showSaveFilePicker=async()=>handle;
   api.setWait(async ms=>waits.push(ms));
   api.setFetch(async(path,options={})=>{
@@ -157,3 +157,5 @@ function downloadFixture({format="mp4",failure=null,basePath="/clipconvert",zip=
   }
   console.log("Convert-only UI passed: configured3-hour limits, bounded MP3/MP4 uploads and downloads, capacity/range retry, canceled/failed saves retain media, generic batch receipts, ZIP/native compatibility and branding isolation.");
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+require("./test_autosave_reconnect.cjs");

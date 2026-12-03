@@ -447,7 +447,7 @@ async function refreshHistory(){
     const d=entry.data;
     title.textContent=d?.title||(entry.type==="batch"?"Batch conversion":"Video conversion");
     sub.textContent=entry.expired?"Download expired":entry.problem?"Temporarily unavailable":
-      ((entry.type==="batch"?(d.succeeded+" of "+d.total+" ready"):d.state)+
+      ((entry.type==="batch"?(d.succeeded+" of "+d.total+" converted"):d.state)+
         " · "+(d.actual_quality||d.format?.toUpperCase()||"")) ;
     info.append(title,sub);card.append(info);
     if(d&&!entry.expired){
@@ -602,14 +602,15 @@ async function findNextAutoSaveVideo(){
   // Never silently consume ready files from other batches in browser history.
   const bid=activeBatchId;
   if(!bid || autoSavePaused || !autoSaveDirectory || downloadMode!=="auto")return null;
-  try{
+  {
     const response=await fetch("/api/batches/"+encodeURIComponent(bid),{cache:"no-store"});
-    if(!response.ok)return null;
-    const batch=await response.json();
+    const batch=await jsonOrError(response);
+    if(!Array.isArray(batch.items))throw Object.assign(Error("Incomplete batch response."),{retryableTransfer:true});
     if(activeBatchId!==bid || downloadMode!=="auto" || autoSavePaused)return null;
+    lastBatchData=batch;
     const index=batch.items.findIndex(item=>item.state==="ready");
     return index>=0?{bid,index,item:batch.items[index]}:null;
-  }catch{return null;}
+  }
 }
 async function confirmAutoSave(receipt){
   const url=receipt.confirm_url||"/api/downloads/confirm";
@@ -663,11 +664,14 @@ async function saveAutoVideo(target){
       if(autoSavePaused || activeBatchId!==bid || downloadMode!=="auto")throw Error("Automatic download was paused or batch changed.");
       setAutoSaveStatus("Saving "+videoName+"… "+Math.min(99,Math.floor(written/total*100))+"%");
     });
+    const saved=await fileHandle.getFile();
+    if(!bytes || saved.size!==bytes)
+      throw new Error("The saved file size does not match. Check the drive before retrying.");
     const receipt={bid,jid:item.id,token:prepared.token,confirm_url:prepared.confirm_url,bytes};
     pendingAutoReceipts.set(item.id,receipt);
     const acknowledged=await confirmAutoSave(receipt);
     if(!acknowledged)
-      throw Error("Saved locally, but server cleanup has not been confirmed. ClipConvert is keeping its copy.");
+      throw Object.assign(Error("Saved locally. Waiting for server confirmation."),{retryableTransfer:true});
     pendingAutoReceipts.delete(item.id);
     autoSaveSavedCount++;
     setAutoSaveStatus(autoSaveSavedCount+" saved from batch "+bid.slice(0,8)+" to "+selectedDirectory.name+
@@ -676,16 +680,31 @@ async function saveAutoVideo(target){
     if(autoSaveAbort===controller)autoSaveAbort=null;
   }
 }
+let transferRetry=null;
+function deferTransfer(error,bid){
+  const temporary=error.retryableTransfer || [408,429].includes(error.status) ||
+    (error.status>=500 && error.status<600) ||
+    (error.name==="TypeError" && /fetch|network|load failed/i.test(error.message||""));
+  if(!temporary || autoSavePaused || activeBatchId!==bid)return false;
+  const attempt=transferRetry?.bid===bid?transferRetry.attempt+1:1;
+  if(attempt>10){transferRetry=null;return false;}
+  const delay=Math.min(60,4*2**(attempt-1));
+  transferRetry={bid,attempt,until:Date.now()+delay*1000};
+  setAutoSaveStatus("Connection interrupted. Retrying automatically in "+delay+
+    " seconds (attempt "+attempt+" of 10). Unconfirmed server copies are kept.");
+  return true;
+}
 async function autoSavePump(){
   if(!autoSaveDirectory||autoSavePaused||autoSaveBusy||downloadMode!=="auto"||!activeBatchId)return;
   const intendedBatch=activeBatchId;
+  if(transferRetry?.bid===intendedBatch && Date.now()<transferRetry.until)return;
   autoSaveBusy=true;
   try{
     for(const [id,receipt] of pendingAutoReceipts){
-      if(!await confirmAutoSave(receipt)){
-        setAutoSaveStatus("A video was saved locally, but server cleanup needs retry. The server copy remains available.");
-        return;
-      }
+      if(receipt.bid!==intendedBatch)continue;
+      if(!await confirmAutoSave(receipt))
+        throw Object.assign(Error("Saved locally. Server cleanup still needs confirmation."),{retryableTransfer:true});
+      transferRetry=null;
       pendingAutoReceipts.delete(id);
       autoSaveSavedCount++;
     }
@@ -693,6 +712,15 @@ async function autoSavePump(){
         downloadMode==="auto" && activeBatchId===intendedBatch;count++){
       const target=await findNextAutoSaveVideo();
       if(!target){
+        if(activeBatchId!==intendedBatch||autoSavePaused)break;
+        transferRetry=null;
+        if(lastBatchData?.state==="complete" && lastBatchData.items.length===lastBatchData.total &&
+           lastBatchData.items.every(item=>item.state==="downloaded")){
+          setAutoSaveStatus("All "+lastBatchData.total+" downloads confirmed. You can close this tab.");
+          autoSavePaused=true;
+          updateAutoSaveControls();
+          break;
+        }
         setAutoSaveStatus(autoSaveSavedCount+" saved from batch "+intendedBatch.slice(0,8)+". Waiting for more completed videos. Keep this tab open.");
         break;
       }
@@ -708,7 +736,10 @@ async function autoSavePump(){
         }else{
           await saveAutoVideo(target);
         }
+        transferRetry=null;
       }catch(error){
+        if(activeBatchId!==intendedBatch)break;
+        if(deferTransfer(error,intendedBatch))break;
         if(autoSavePaused){
           setAutoSaveStatus("Automatic saving paused. Partial transfers are not confirmed or deleted.");
         }else if(autoSaveFolderUnavailable(error)){
@@ -726,6 +757,12 @@ async function autoSavePump(){
     if(Date.now()-lastAutoHistoryRefresh>30000){
       lastAutoHistoryRefresh=Date.now();
       void refreshHistory();
+    }
+  }catch(error){
+    if(activeBatchId===intendedBatch && !autoSavePaused && !deferTransfer(error,intendedBatch)){
+      autoSavePaused=true;
+      updateAutoSaveControls();
+      setAutoSaveStatus((error.message||"Download status unavailable.")+" Resume automatic downloads to try again.");
     }
   }finally{
     autoSaveBusy=false;
@@ -975,6 +1012,8 @@ function updateBatchPanel(data){
     ? "Batch stopped — completed videos are safe"
     : data.state==="stopping"
       ? "Stopping unfinished videos…"
+    : data.cooldown_seconds>0
+    ? "Source requests paused — automatic retry in "+data.cooldown_seconds+" seconds"
     : storageBlocked
     ? "Storage full — "+(data.available??data.succeeded)+" videos available for download"
     : terminal
@@ -1034,6 +1073,11 @@ function updateBatchPanel(data){
   $("batchRetry").dataset.action=resumeMode?"resume":"retry";
   $("batchRetry").hidden=!resumeMode && !(terminal && retryableFailures>0);
   $("batchRetry").textContent=resumeMode?"↻ Resume remaining videos":"↻ Retry only failed videos";
+  if(!resumeMode && terminal && data.state!=="stopped" && !retryableFailures && data.recheck_failed){
+    $("batchRetry").dataset.action="recheck";
+    $("batchRetry").hidden=false;
+    $("batchRetry").textContent="↻ Final recheck of "+data.recheck_failed+" failed · 10-minute cooldown";
+  }
   if(data.state==="stopped"){
     const stopped=Number(data.cancelled||0);
     $("batchRetry").dataset.action="recover";
