@@ -466,6 +466,14 @@ let autoSaveDirectory=null;
 let downloadMode="auto";
 const batchDownloadModes=new Map();
 let lastBatchData=null;
+const BATCH_PAGE_SIZE=25;
+let batchPage=0;
+let batchPageBatchId=null;
+function showBatchPage(page){
+  batchPage=Math.max(0,Math.floor(Number(page)||0));
+  if(lastBatchData)updateBatchPanel(lastBatchData);
+}
+
 function updateDownloadModeControls(){
   const automatic=downloadMode==="auto";
   $("modeAuto").classList.toggle("selected",automatic);
@@ -951,13 +959,30 @@ function updateBatchPanel(data){
       : "Converting "+data.total+" videos…";
   $("batchSummary").textContent=data.processed+" of "+data.total+" completed · "+
     (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+data.failed+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
-  // A 500-link queue should not rebuild hundreds of thumbnail cards every
-  // 1.5 seconds. Show recent entries, failures and active work; aggregate
-  // counts and progress still use ALL items in the batch.
-  const rows=items.map((item,index)=>({item,index}));
-  const displayed=items.length<=80?rows:rows.filter(({item,index})=>
-    index<10 || index>=items.length-40 || ["working","error","paused"].includes(item.state)).slice(0,80);
-  $("batchRows").replaceChildren(...displayed.map(({item,index})=>makeBatchRow(item,index)));
+  // Never omit middle entries: every link is represented in the batch.
+  // Only render one numbered page to avoid hundreds of DOM updates per poll.
+  if(batchPageBatchId!==data.id){
+    batchPageBatchId=data.id;
+    batchPage=0;
+  }
+  const pageCount=Math.max(1,Math.ceil(items.length/BATCH_PAGE_SIZE));
+  batchPage=Math.min(batchPage,pageCount-1);
+  const start=batchPage*BATCH_PAGE_SIZE;
+  const displayed=items.slice(start,start+BATCH_PAGE_SIZE);
+  $("batchRows").replaceChildren(...displayed.map((item,offset)=>makeBatchRow(item,start+offset)));
+  $("batchPageInfo").textContent=items.length
+    ? "Showing "+(start+1)+"–"+(start+displayed.length)+" of "+items.length+
+      " videos · page "+(batchPage+1)+" of "+pageCount
+    : "No videos in this batch";
+  $("batchPagePrevious").disabled=batchPage===0;
+  $("batchPageNext").disabled=batchPage>=pageCount-1;
+  const working=items.findIndex(item=>item.state==="working");
+  const queued=items.filter(item=>item.state==="queued").length;
+  $("batchProcessingDetail").textContent=(working>=0
+    ? "Currently converting #"+(working+1)+" of "+items.length+
+      ": "+(items[working].title||"Video")+" · "+(items[working].progress||0)+"%"
+    : "No video currently converting")+
+      " · "+queued+" still queued. All "+items.length+" source links remain listed in this batch.";
   const readyCount=Number(data.available??data.succeeded)||0;
   if(paused && readyCount===0 && storageBlocked)findPriorRecovery(data.id);
   else{
@@ -1254,6 +1279,8 @@ document.addEventListener("DOMContentLoaded",()=>{
     manualSavePending=null;
     if(manualSaveLast)void saveManualDownload(manualSaveLast,true);
   });
+  $("batchPagePrevious").addEventListener("click",()=>showBatchPage(batchPage-1));
+  $("batchPageNext").addEventListener("click",()=>showBatchPage(batchPage+1));
   $("batchReset").addEventListener("click",resetBatch);
   $("batchRetry").addEventListener("click",retryBatch);
   $("batchOlderOpen").addEventListener("click",()=>{
