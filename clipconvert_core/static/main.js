@@ -445,7 +445,7 @@ async function refreshHistory(){
     const title=document.createElement("strong");
     const sub=document.createElement("span");
     const d=entry.data;
-    title.textContent=d?.title||(entry.type==="batch"?"Batch conversion":"Video conversion");
+    title.textContent=d?.artist_folder||d?.title||(entry.type==="batch"?"Batch conversion":"Video conversion");
     sub.textContent=entry.expired?"Download expired":entry.problem?"Temporarily unavailable":
       ((entry.type==="batch"?(d.succeeded+" of "+d.total+" converted"):d.state)+
         " · "+(d.actual_quality||d.format?.toUpperCase()||"")) ;
@@ -485,7 +485,7 @@ function updateDownloadModeControls(){
   $("manualDownloadPanel").hidden=automatic;
   $("downloadModeHint").textContent=automatic
     ?(autoSaveDirectory
-      ? "Saving this batch to "+autoSaveDirectory.name+" only. Keep this tab open; the browser must finish each video before server cleanup."
+      ? "Saving this batch to "+[autoSaveDirectory.name,...artistPath(autoSaveDirectory,lastBatchData?.artist_folder||("Batch-"+(activeBatchId||"").slice(0,8)))].join(" / ")+". Keep this tab open; the browser must finish each video before server cleanup."
       : "Recommended for large batches. Choose a folder once to start saving completed videos from this batch only.")
     :"Manual ZIP mode: download one group at a time. Automatic saving is paused for this batch.";
   updateAutoSaveControls();
@@ -591,10 +591,157 @@ function safeAutoSaveName(name){
     return "Video";
   return cleaned;
 }
+
+async function optionalFile(folder,name){
+  try{return await folder.getFileHandle(name);}
+  catch(e){if(e.name==="NotFoundError")return null;throw e;}
+}
+async function scanOldBatch(batch){
+  const files=[],seen=new Set();
+  for await(const folder of batch.values()){
+    const m=folder.name.match(/^(\d{1,3})\s*-\s*.+$/);
+    if(folder.kind!=="directory"||!m)continue;
+    const slot=Number(m[1]);
+    if(slot<1||slot>500)continue;
+    for await(const handle of folder.values()){
+      if(handle.kind!=="file"||!/\.(mp3|mp4)$/i.test(handle.name))continue;
+      if(seen.has(slot))throw Error("More than one media file at position "+slot+". Review that folder first.");
+      seen.add(slot);
+      const info=await handle.getFile();
+      if(!info.size)throw Error("Empty media file at position "+slot+". Review it first.");
+      const extension=handle.name.slice(-4).toLowerCase();
+      let stem=handle.name.slice(0,-4).replace(/^\d{1,3}\s*-\s*/,"");
+      if(/^(video|audio|download|output)$/i.test(stem))
+        stem=folder.name.replace(/^\d+\s*-\s*/,"");
+      const name=String(slot).padStart(3,"0")+" - "+safeAutoSaveName(stem)+" - "+batch.name.slice(6)+extension;
+      files.push({slot,folder,handle,size:info.size,date:info.lastModified,name});
+    }
+  }
+  return files.sort((a,b)=>a.slot-b.slot);
+}
+async function verifyCopies(left,right){
+  if(!left.size||left.size!==right.size)throw Error("The sizes differ. Original kept.");
+  // Compare every byte in bounded chunks before removing a source.
+  for(let offset=0;offset<left.size;offset+=4194304){
+    const buffers=await Promise.all([left,right].map(f=>f.slice(offset,offset+4194304).arrayBuffer()));
+    const a=new Uint8Array(buffers[0]), b=new Uint8Array(buffers[1]);
+    if(a.length!==Math.min(4194304,left.size-offset)||a.length!==b.length)throw Error("Short read. Original kept.");
+    for(let i=0;i<a.length;i++)if(a[i]!==b[i])throw Error("File contents differ. Original kept.");
+  }
+}
+async function moveVerified(row,dest){
+  const source=await row.handle.getFile();
+  if(source.size!==row.size||source.lastModified!==row.date)throw Error("Source changed since preview.");
+  let target=await optionalFile(dest,row.name);
+  if(!target){
+    target=await dest.getFileHandle(row.name,{create:true});
+    const stream=await target.createWritable({mode:"exclusive"});
+    try{
+      if((await target.getFile()).size)throw Error("Destination already in use.");
+      await source.stream().pipeTo(stream);
+    }catch(e){await stream.abort().catch(()=>{});throw e;}
+  }
+  if(await target.isSameEntry(row.handle))throw Error("Source and destination are the same.");
+  const copy=await target.getFile();
+  await verifyCopies(source,copy);
+  const current=await row.handle.getFile(), saved=await target.getFile();
+  if(current.size!==source.size||current.lastModified!==source.lastModified||
+     saved.size!==copy.size||saved.lastModified!==copy.lastModified)
+    throw Error("A file changed during verification. Original kept.");
+  await row.folder.removeEntry(row.handle.name);
+}
+async function removeIfEmpty(parent,folder){
+  for await(const entry of folder.values())return;
+  // Non-recursive removal cannot erase unexpected files.
+  await parent.removeEntry(folder.name);
+}
+function initOrganizer(){
+  if(!autoSaveSupported()){$("organizer").hidden=true;return;}
+  let root,plan,stop=false;
+  const pick=$("organizerPick"),move=$("organizerMove"),review=$("organizerReview");
+  const artist=$("organizerArtist"),list=$("organizerBatch"),cancel=$("organizerStop");
+  const say=s=>$("organizerMessage").textContent=s;
+  const lock=on=>{for(const el of [pick,move,review,artist,list])el.disabled=on;};
+  const reset=()=>{plan=null;move.hidden=true;say("");};
+  artist.addEventListener("input",reset);list.addEventListener("change",reset);
+  pick.addEventListener("click",async()=>{
+    lock(true);reset();$("organizerFields").hidden=true;
+    try{
+      root=await window.showDirectoryPicker({mode:"readwrite"});
+      if(root.name.toLowerCase()!=="clipconvert")throw Error("Select ClipConvert, the folder containing Batch folders.");
+      list.replaceChildren();
+      for await(const d of root.values()){
+        if(d.kind==="directory"&&/^Batch-[a-f0-9]{8}$/i.test(d.name))list.add(new Option(d.name,d.name));
+      }
+      if(!list.options.length)throw Error("No old batch folders found.");
+      $("organizerFields").hidden=false;
+      say("Select the old batch, enter its artist and preview the move.");
+    }catch(e){say(e.message);}finally{lock(false);}
+  });
+  review.addEventListener("click",async()=>{
+    lock(true);reset();
+    try{
+      const name=artistDirectory(artist.value);
+      if(!name||/^Batch-[a-f0-9]{8}$/i.test(name))throw Error("Enter an artist name.");
+      const batch=await root.getDirectoryHandle(list.value);
+      say("Checking numbered folders…");
+      const files=await scanOldBatch(batch);
+      if(!files.length)throw Error("No MP3 or MP4 files found in the numbered folders.");
+      plan={batch,files,name};
+      say("Move "+files.length+" files from "+batch.name+" into ClipConvert / "+name+
+          ". Each copy is compared byte for byte before removing its original. Only empty folders are removed. Keep this tab and drive connected.");
+      move.hidden=false;
+    }catch(e){say(e.message);}finally{lock(false);}
+  });
+  cancel.addEventListener("click",()=>{stop=true;});
+  move.addEventListener("click",async()=>{
+    if(!plan||move.disabled)return;
+    const {batch,files,name}=plan;
+    let done=0;
+    stop=false;lock(true);cancel.hidden=false;
+    const run=async()=>{
+      const dest=await root.getDirectoryHandle(name,{create:true});
+      if(await batch.isSameEntry(dest))throw Error("Choose a different destination.");
+      for(const row of files){
+        if(stop)break;
+        say(done+" of "+files.length+" verified and moved. Working on #"+row.slot+"…");
+        await moveVerified(row,dest);
+        done++;
+        await removeIfEmpty(batch,row.folder);
+      }
+      await removeIfEmpty(root,batch);
+    };
+    try{
+      if(navigator.locks)await navigator.locks.request("clipconvert-organize-"+batch.name,{ifAvailable:true},key=>{
+        if(!key)throw Error("Another tab is organizing this batch.");
+        return run();
+      });else await run();
+      say(done+" of "+files.length+" verified and moved into ClipConvert / "+name+"."+
+        (done<files.length?" Preview again to continue.":""));
+    }catch(e){say(done+" moved. "+e.message+" Check the drive and preview the remaining files.");}
+    finally{plan=null;move.hidden=true;cancel.hidden=true;lock(false);}
+  });
+}
+
+function showArtistPath(){
+  const name=artistDirectory($("batchArtist").value)||"Artist name";
+  $("artistPreview").textContent="ClipConvert / "+name+" / all files";
+}
+function artistDirectory(value){
+  const clean=String(value||"").normalize("NFKC").replace(/[^\p{L}\p{N}\p{M} ._&'()$+-]/gu," ").replace(/ +/g," ").trim();
+  let name=Array.from(clean).slice(0,60).join("").replace(/^[ .]+|[ .]+$/g,"");
+  if(/^(con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])([ .]|$)/i.test(name))name="Artist "+name;
+  return name;
+}
+function artistPath(root,artist){
+  const name=(root.name||"").toLowerCase();
+  if(name===artist.toLowerCase())return [];
+  return name==="clipconvert"?[artist]:["ClipConvert",artist];
+}
 function safeVideoFileParts(item,index){
   const number=String(index+1).padStart(3,"0");
-  const id=String(item.id||"").replace(/[^a-f0-9]/gi,"").slice(0,8)||"video";
-  return {folder:number+"-"+id,file:number+"-"+safeAutoSaveName(item.title)+"-"+id+
+  const id=String(item.id||"").replace(/[^a-f0-9]/gi,"").slice(0,12)||"video";
+  return {file:number+" - "+safeAutoSaveName(item.display_title||item.title)+" - "+id+
     "."+(item.format==="mp3"?"mp3":"mp4")};
 }
 
@@ -609,7 +756,7 @@ async function findNextAutoSaveVideo(){
     if(activeBatchId!==bid || downloadMode!=="auto" || autoSavePaused)return null;
     lastBatchData=batch;
     const index=batch.items.findIndex(item=>item.state==="ready");
-    return index>=0?{bid,index,item:batch.items[index]}:null;
+    return index>=0?{bid,index,artist:batch.artist_folder,item:batch.items[index]}:null;
   }
 }
 async function confirmAutoSave(receipt){
@@ -635,11 +782,10 @@ async function saveAutoVideo(target){
   if(!selectedDirectory || autoSavePaused)return;
   const videoName=safeAutoSaveName(item.title);
   const safeParts=safeVideoFileParts(item,index);
-  const folder=await selectedDirectory.getDirectoryHandle("ClipConvert",{create:true});
-  const batchFolder=await folder.getDirectoryHandle("Batch-"+bid.slice(0,8),{create:true});
-  // Folder names use only the stable batch position and internal hex ID.
-  // This avoids the Windows "Name is not allowed" error for video titles.
-  const videoFolder=await batchFolder.getDirectoryHandle(safeParts.folder,{create:true});
+  const artist=artistDirectory(target.artist)||("Batch-"+bid.slice(0,8));
+  let videoFolder=selectedDirectory;
+  for(const component of artistPath(selectedDirectory,artist))
+    videoFolder=await videoFolder.getDirectoryHandle(component,{create:true});
   let fileHandle;
   try{
     fileHandle=await videoFolder.getFileHandle(safeParts.file,{create:true});
@@ -649,7 +795,7 @@ async function saveAutoVideo(target){
     // Even unusual browser/drive naming restrictions cannot strand the
     // batch because the second name is purely digits, hex and ".mp4".
     fileHandle=await videoFolder.getFileHandle(
-      String(index+1).padStart(3,"0")+"-"+item.id.slice(0,8)+
+      String(index+1).padStart(3,"0")+"-"+item.id.slice(0,12)+
         "."+(item.format==="mp3"?"mp3":"mp4"),{create:true});
   }
   const controller=new AbortController();
@@ -1137,6 +1283,8 @@ function resetBatch(){
   $("batchPanel").hidden=true;
   $("convertForm").hidden=false;
   $("batchUrls").value="";
+  $("batchArtist").value="";
+  showArtistPath();
   $("rightsCheck").checked=false;
   updateBatchCount();
   showError("batchError","");
@@ -1176,6 +1324,11 @@ async function submitConversion(e){
   // Ask for the destination before creating a batch. The picker must run
   // inside the user's submit gesture, not later from a polling callback.
   // Canceling this picker never submits the links or starts conversion.
+  const artist=sourceType==="batch"?artistDirectory($("batchArtist").value):"";
+  if(sourceType==="batch"&&!artist){
+    showError("formError","Enter one artist or collection name for all the files in this batch.");
+    $("batchArtist").focus();return;
+  }
   let bulkDirectory=null;
   if(sourceType==="batch" && autoSaveSupported()){
     try{
@@ -1196,7 +1349,7 @@ async function submitConversion(e){
     if(sourceType==="batch"){
       response=await fetch("/api/batches",{method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({links:enteredBatchLinks(),format,
+        body:JSON.stringify({links:enteredBatchLinks(),artist_folder:artist,format,
           quality:Number($("quality").value),rights_confirmed:true})});
       const data=await jsonOrError(response);
       activateBatchContext(data.id);
@@ -1324,6 +1477,8 @@ document.addEventListener("DOMContentLoaded",()=>{
   $("convertForm").addEventListener("submit",submitConversion);
   $("youtubeSourceButton").addEventListener("click",()=>setSource("youtube"));
   $("batchSourceButton").addEventListener("click",()=>setSource("batch"));
+  initOrganizer();
+  $("batchArtist").addEventListener("input",showArtistPath);
   $("batchUrls").addEventListener("input",updateBatchCount);
   for(const id of ["downloadButton","folderDownload"]){
     $(id).addEventListener("click",event=>{
