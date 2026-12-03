@@ -814,7 +814,7 @@ async function retryBatch(){
   if(!activeBatchId)return;
   $("batchRetry").disabled=true;
   try{
-    const action=$("batchRetry").dataset.action==="resume"?"resume":"retry";
+    const action=$("batchRetry").dataset.action;
     const data=await jsonOrError(await fetch("/api/batches/"+encodeURIComponent(activeBatchId)+"/"+action,
       {method:"POST"}));
     $("batchRetry").hidden=true;showError("batchError","");
@@ -962,8 +962,8 @@ function updateBatchPanel(data){
   const paused=data.state==="paused";
   const items=Array.isArray(data.items)?data.items:[];
   const progress=items.reduce((sum,item)=>sum+(
-    ["ready","downloaded","error","cancelled"].includes(item.state)?100:Math.max(0,Number(item.progress)||0)),0);
-  const pct=data.total?Math.min(100,Math.round(progress/data.total)):0;
+    ["ready","downloaded"].includes(item.state)?100:item.state!=="working"?0:Math.max(0,Number(item.progress)||0)),0);
+  const pct=data.total?Math.min(100,Math.floor(progress/data.total)):0;
   $("batchProgressFill").style.width=pct+"%";
   $("batchProgressTrack").setAttribute("aria-valuenow",String(pct));
   const hadStorageFailures=/storage (is )?full|storage full/i.test(data.message||"") ||
@@ -980,7 +980,7 @@ function updateBatchPanel(data){
     : terminal
       ? (data.failed?"Batch finished — "+data.failed+" failed":"All videos are ready!")
       : "Converting "+data.total+" videos…";
-  $("batchSummary").textContent=data.processed+" of "+data.total+" completed · "+
+  $("batchSummary").textContent=data.succeeded+" of "+data.total+" converted · "+
     (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+data.failed+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
   // Never omit middle entries: every link is represented in the batch.
   // Only render one numbered page to avoid hundreds of DOM updates per poll.
@@ -1034,6 +1034,12 @@ function updateBatchPanel(data){
   $("batchRetry").dataset.action=resumeMode?"resume":"retry";
   $("batchRetry").hidden=!resumeMode && !(terminal && retryableFailures>0);
   $("batchRetry").textContent=resumeMode?"↻ Resume remaining videos":"↻ Retry only failed videos";
+  if(data.state==="stopped"){
+    const stopped=Number(data.cancelled||0);
+    $("batchRetry").dataset.action="recover";
+    $("batchRetry").hidden=!(stopped+retryableFailures);
+    $("batchRetry").textContent="↻ Resume "+stopped+" stopped · Retry "+retryableFailures+" failed";
+  }
   $("batchRetry").disabled=paused && storageBlocked;
   if(paused && storageBlocked)
     $("batchRetry").textContent="Resume after storage is freed";
@@ -1044,7 +1050,7 @@ function updateBatchPanel(data){
       ?"Storage pause: choose a folder or resume automatic saving for this batch to free space. Keep this tab open."
       :"Storage pause: download a ZIP group above to free space, then resume the remaining conversions.");
   else if(data.state==="stopped")
-    showError("batchError","Only unfinished videos were stopped. Download any completed videos above; they will be deleted from the server after transfer.");
+    showError("batchError","Resuming skips ready and downloaded videos. Only eligible failures are retried.");
   else if(storageBlocked)
     showError("batchError","Storage is low. Download available videos to free server space automatically. Completed transfers are deleted from ClipConvert.");
   else if(hadStorageFailures)
