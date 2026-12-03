@@ -50,11 +50,11 @@ for _receipt in download_receipts.values():
 contact_quota=defaultdict(list,STORE.load("contact_quota"))
 mutex=threading.RLock()
 _last_saved={}
-MAX_QUEUE_JOBS=max(100,int(_env("MAX_QUEUE_JOBS","128")))
+MAX_QUEUE_JOBS=max(512,int(_env("MAX_QUEUE_JOBS","512")))
 MIN_FREE_MB=max(100,int(_env("MIN_FREE_MB","200")))
 # Reserve room to merge high-resolution MP4 files before starting another one.
 BATCH_MP4_WORKSPACE_MB=max(MIN_FREE_MB+300,int(_env("BATCH_MP4_WORKSPACE_MB","1200")))
-MAX_BATCH_LINKS=min(100,max(2,int(_env("MAX_BATCH_LINKS","100"))))
+MAX_BATCH_LINKS=min(500,max(2,int(_env("MAX_BATCH_LINKS","500"))))
 active_processes={}
 transfer_refs=defaultdict(int)
 completed_transfers=set()
