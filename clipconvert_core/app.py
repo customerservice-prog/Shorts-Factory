@@ -543,7 +543,7 @@ def cleanup():
             and k not in cleanup_targets
             and j.get("batch_id") not in ready_batches
             and not (j.get("batch_id") in batches and (
-                batches[j["batch_id"]].get("state") in ("working","stopping") or
+                batches[j["batch_id"]].get("state") in ("working","stopping","paused") or
                 now-(batches[j["batch_id"]].get("ended") or now)<=TTL))]
         expired_batches=[bid for bid,b in batches.items()
             if b["state"] in ("complete","partial","failed","stopped") and now-(b.get("ended") or now)>TTL
@@ -1393,11 +1393,64 @@ def public_batch(batch:dict)->dict:
                 "workspace_required_mb":BATCH_MP4_WORKSPACE_MB if batch["format"]=="mp4" else MIN_FREE_MB+200,
                 "items":items,"message":batch.get("message",""),
                 "available":available,
+                "cooldown_seconds":max(0,int(batch.get("cooldown_until",0)-time.time())),
                 "storage_free_mb":free_storage_mb(),
                 "download_url":None}
         if available:
             result["download_url"]="/api/batches/"+batch["id"]+"/download"
         return result
+
+
+def transient_batch_failure(job):
+    # Never retry permanent access restrictions, expired files or storage errors.
+    return (job.get("state")=="error" and job.get("retryable",True)
+            and not job.get("cancel_requested")
+            and job.get("error_code") in ("conversion_failed","facebook_temporary_error",
+                                          "youtube_verification_required")
+            and not storage_error(job.get("error")))
+
+
+def wait_batch_cooldown(bid, seconds=0):
+    # No processing slot or lock is held while waiting. Restore the deadline
+    # after restart and honor Stop immediately.
+    with mutex:
+        batch=batches[bid]
+        if seconds:
+            batch["cooldown_until"]=time.time()+seconds
+            STORE.put("batch",bid,batch)
+    while True:
+        with mutex:
+            if batch.get("stop_requested"):
+                return False
+            remaining=batch.get("cooldown_until",0)-time.time()
+            if remaining<=0:
+                if batch.pop("cooldown_until",None):
+                    STORE.put("batch",bid,batch)
+                return True
+        time.sleep(min(1,remaining))
+
+
+def queue_delayed_retries(bid):
+    with mutex:
+        batch=batches[bid]
+        group=[jobs[j] for j in batch["job_ids"] if j in jobs]
+        if batch.get("stop_requested") or any(
+                j["state"] in ("working","queued","paused") or
+                (j["state"]=="error" and storage_error(j.get("error"))) for j in group):
+            return []
+        # Use the first of the existing two retries. Leave the second manual.
+        candidates=[j for j in group if transient_batch_failure(j)
+                    and not j.get("retry_count",0) and j.get("video_id")]
+        waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
+        if not candidates or waiting+len(candidates)>MAX_QUEUE_JOBS:
+            return []
+        batch["cooldown_until"]=time.time()+300
+        STORE.put("batch",bid,batch)
+        for j in candidates:
+            j.update(state="queued",retry_count=1,progress=0,ended=None,error=None,
+                     error_code=None,message="Waiting for automatic retry")
+            save_job(j["id"],True)
+        return [(j["id"],j["video_id"]) for j in candidates]
 
 
 def convert_batch(batch_id:str)->None:
@@ -1415,27 +1468,36 @@ def convert_batch(batch_id:str)->None:
                if jid in jobs and jobs[jid]["state"] not in ("ready","downloaded","error","cancelled")
                and not jobs[jid].get("cancel_requested")]
     try:
-        if fmt=="mp4":
-            # Limit workspace to one 4K file and its AAC conversion at a time.
-            for jid,vid in pairs:
-                with mutex:
-                    if batches.get(batch_id,{}).get("stop_requested"):
+        while wait_batch_cooldown(batch_id):
+            if fmt=="mp4":
+                # Limit workspace to one 4K file and its AAC conversion at a time.
+                streak=0
+                for jid,vid in pairs:
+                    if streak==3 or (streak>3 and streak%20==0):
+                        if not wait_batch_cooldown(batch_id,300):
+                            break
+                    with mutex:
+                        if batches.get(batch_id,{}).get("stop_requested"):
+                            break
+                    if free_storage_mb()<BATCH_MP4_WORKSPACE_MB:
+                        change(jid,state="paused",progress=0,error=None,
+                               message="Waiting for completed downloads to free storage.")
                         break
-                if free_storage_mb()<BATCH_MP4_WORKSPACE_MB:
-                    change(jid,state="paused",progress=0,error=None,
-                           message="Waiting for completed downloads to free storage.")
-                    break
-                run_queued_conversion(jid,vid,fmt,quality)
-                with mutex:
-                    if jobs.get(jid,{}).get("state")=="paused":
-                        break
-        else:
-            with ThreadPoolExecutor(max_workers=min(2,MAX_ACTIVE),
-                                    thread_name_prefix="clip-batch") as executor:
-                futures=[executor.submit(run_queued_conversion,jid,vid,fmt,quality)
-                         for jid,vid in pairs]
-                for future in as_completed(futures):
-                    future.result()
+                    run_queued_conversion(jid,vid,fmt,quality)
+                    with mutex:
+                        streak=streak+1 if transient_batch_failure(jobs.get(jid,{})) else 0
+                        if jobs.get(jid,{}).get("state")=="paused":
+                            break
+            else:
+                with ThreadPoolExecutor(max_workers=min(2,MAX_ACTIVE),
+                                        thread_name_prefix="clip-batch") as executor:
+                    futures=[executor.submit(run_queued_conversion,jid,vid,fmt,quality)
+                             for jid,vid in pairs]
+                    for future in as_completed(futures):
+                        future.result()
+            pairs=queue_delayed_retries(batch_id)
+            if not pairs:
+                break
     except Exception:
         log.exception("Batch conversion crashed")
     finally:
@@ -1558,6 +1620,7 @@ def stop_batch(bid:str):
             raise HTTPException(404,"This batch has expired.")
         if batch["state"] in ("complete","partial","failed","stopped"):
             return public_batch(batch)
+        batch.pop("cooldown_until",None)
         batch["stop_requested"]=True
         batch["state"]="stopped" if batch.get("ended") else "stopping"
         batch["ended"]=batch.get("ended") or (time.time() if batch["state"]=="stopped" else None)
