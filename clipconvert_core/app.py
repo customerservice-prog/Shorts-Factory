@@ -1468,16 +1468,23 @@ def queue_delayed_retries(bid):
                 j["state"] in ("working","queued","paused") or
                 (j["state"]=="error" and storage_error(j.get("error"))) for j in group):
             return []
-        # Use the first of the existing two retries. Leave the second manual.
-        candidates=[j for j in group if transient_batch_failure(j)
-                    and not j.get("retry_count",0) and j.get("video_id")]
+        # Spend the second regular retry automatically only for an explicit
+        # playback reload after the first automatic attempt. Verification and
+        # other errors keep their existing manual limits.
+        candidates=[j for j in group if transient_batch_failure(j) and j.get("video_id")
+                    and (not j.get("retry_count",0) or
+                         (j.get("retry_count")==1 and j.get("auto_retry_count")==1
+                          and j.get("error_code")=="youtube_reload"))]
         waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
         if not candidates or waiting+len(candidates)>MAX_QUEUE_JOBS:
             return []
-        batch["cooldown_until"]=time.time()+300
+        delay=300 if any(not j.get("retry_count",0) for j in candidates) else 120
+        batch["cooldown_until"]=time.time()+delay
         STORE.put("batch",bid,batch)
         for j in candidates:
-            j.update(state="queued",retry_count=1,progress=0,ended=None,error=None,
+            attempt=int(j.get("retry_count",0))+1
+            j.update(state="queued",retry_count=attempt,auto_retry_count=attempt,
+                     progress=0,ended=None,error=None,
                      error_code=None,message="Waiting for automatic retry")
             save_job(j["id"],True)
         return [(j["id"],j["video_id"]) for j in candidates]

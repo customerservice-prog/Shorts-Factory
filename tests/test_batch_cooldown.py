@@ -57,3 +57,15 @@ class CooldownTest(unittest.TestCase):
         self.assertTrue(eligible(dict(j,error_code="youtube_verification_required")))
         self.assertFalse(eligible(dict(j,error_code="youtube_restricted",retryable=False)))
         self.assertFalse(eligible(dict(j,state="downloaded")))
+
+    def test_reload_retry_is_bounded_and_skips_verification_and_saved_files(self):
+        for j in self.jobs.values():
+            j["state"]="downloaded"
+        for i,code in enumerate(("youtube_reload","youtube_verification_required")):
+            self.jobs[i].update(state="error",error_code=code,retry_count=1,auto_retry_count=1)
+        run=self.ns["queue_delayed_retries"]
+        self.assertEqual(run("b"),[(0,"0")])
+        self.assertEqual(self.batch["cooldown_until"],self.now+120)
+        self.assertEqual(self.jobs[0]["retry_count"],2)
+        self.jobs[0].update(state="error",error_code="youtube_reload")
+        self.assertEqual(run("b"),[])
