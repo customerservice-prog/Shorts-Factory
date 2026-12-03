@@ -520,6 +520,7 @@ function suspendAutoSaveForNavigation(){
 
 let autoSavePaused=false;
 let autoSaveBusy=false;
+let lastAutoHistoryRefresh=0;
 let autoSaveSavedCount=0;
 let autoSaveAbort=null;
 const pendingAutoReceipts=new Map();
@@ -690,7 +691,11 @@ async function autoSavePump(){
         break;
       }
     }
-    refreshHistory();
+    // 500 saves must not issue a burst of history reads for each file.
+    if(Date.now()-lastAutoHistoryRefresh>30000){
+      lastAutoHistoryRefresh=Date.now();
+      void refreshHistory();
+    }
   }finally{
     autoSaveBusy=false;
     if(lastBatchData)updateBatchPanel(lastBatchData);
@@ -946,7 +951,13 @@ function updateBatchPanel(data){
       : "Converting "+data.total+" videos…";
   $("batchSummary").textContent=data.processed+" of "+data.total+" completed · "+
     (data.available??data.succeeded)+" ready · "+(data.succeeded-(data.available??data.succeeded))+" downloaded · "+data.failed+" failed · "+(data.paused||0)+" paused · "+(data.cancelled||0)+" stopped";
-  $("batchRows").replaceChildren(...items.map(makeBatchRow));
+  // A 500-link queue should not rebuild hundreds of thumbnail cards every
+  // 1.5 seconds. Show recent entries, failures and active work; aggregate
+  // counts and progress still use ALL items in the batch.
+  const rows=items.map((item,index)=>({item,index}));
+  const displayed=items.length<=80?rows:rows.filter(({item,index})=>
+    index<10 || index>=items.length-40 || ["working","error","paused"].includes(item.state)).slice(0,80);
+  $("batchRows").replaceChildren(...displayed.map(({item,index})=>makeBatchRow(item,index)));
   const readyCount=Number(data.available??data.succeeded)||0;
   if(paused && readyCount===0 && storageBlocked)findPriorRecovery(data.id);
   else{
