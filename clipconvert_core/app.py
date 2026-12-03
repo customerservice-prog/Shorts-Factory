@@ -647,6 +647,42 @@ def reclaim_interrupted_video_parts():
     for jid in interrupted:
         shutil.rmtree(MEDIA/jid,ignore_errors=True)
 
+def resume_requested_112_video_batch_once():
+    """Owner-requested continuation; never restart any unrelated stopped batch.
+
+    Works with the existing recover endpoint and persistent SQLite records.
+    If the batch is already running or recovered, leave it untouched.
+    """
+    with mutex:
+        ids=[bid for bid,b in batches.items()
+             if bid.startswith("f2ed03d1") and len(b.get("job_ids",[]))==112
+             and b.get("format")=="mp4" and b.get("state")=="stopped"
+             and not b.get("recovery_activated")]
+    if len(ids)!=1:
+        return False
+    bid=ids[0]
+    try:
+        # Persist the one-time marker before starting; after an unexpected
+        # restart restore_jobs() already continues any active batch.
+        with mutex:
+            batch=batches.get(bid)
+            if not batch or batch.get("state")!="stopped":
+                return False
+            batch["recovery_activated"]=True
+            STORE.put("batch",bid,batch)
+        recover_stopped_batch(bid)
+        return True
+    except HTTPException as exc:
+        # Do not destroy or replay media when capacity prevents recovery.
+        with mutex:
+            batch=batches.get(bid)
+            if batch and batch.get("state")=="stopped":
+                batch.pop("recovery_activated",None)
+                STORE.put("batch",bid,batch)
+        log.warning("One-time batch recovery deferred: %s",exc.status_code)
+        return False
+
+
 @app.on_event("startup")
 def resume_persistent_jobs():
     reclaim_interrupted_video_parts()
@@ -678,6 +714,7 @@ def resume_persistent_jobs():
                     log.warning("Unable to persist paused batch during storage pressure")
         return
     restore_jobs()
+    resume_requested_112_video_batch_once()
 
 
 maintenance_stop=threading.Event()
