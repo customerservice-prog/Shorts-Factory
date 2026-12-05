@@ -1315,7 +1315,7 @@ function makeBatchRow(item,index){
     :item.state==="downloaded"?"Downloaded · server copy deleted"+(item.brand_applied?" · Bajo Mundo TV branded":"")
     :item.state==="ready"
     ?"Ready · "+(item.actual_quality||"Best available")+(item.audio_codec==="aac"?" · AAC audio verified":"")+(item.brand_applied?" · Bajo Mundo TV branded":"")
-    :item.state==="paused"?"Paused — waiting for server storage to be freed"
+    :item.state==="paused"?(item.message||"Conversion paused")
     :item.auto_retry_pending?"Awaiting automatic retry · "+(item.error_code==="youtube_verification_required"?"YouTube requested sign-in verification.":(item.error||"Temporary source error"))
     :item.state==="error"?"Failed · "+(item.error||"Unknown error")
     :item.state==="working"?(item.message||"Converting")+" · "+(item.progress||0)+"%"
