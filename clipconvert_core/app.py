@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .durable import StateStore, database_path
 from .config import getenv as _env
+from .batch_branding import bajo_mundo_logo, watermark_command
 from .source_planning import (apply_plan, audio_extent, check_download_space, has_video,
                               plan_source, positive, verify_complete_media)
 from .audio_planning import audio_output_bytes, plan_audio_source, apply_audio_plan
@@ -185,7 +186,7 @@ def queue_positions():
 
 
 def public(job, positions=None):
-    fields=("id","state","progress","message","title","thumbnail","duration","format","quality","actual_quality","audio_codec","audio_channels","error","error_code","cancel_requested")
+    fields=("id","state","progress","message","title","thumbnail","duration","format","quality","actual_quality","audio_codec","audio_channels","error","error_code","cancel_requested","branding","brand_applied")
     data={key:job.get(key) for key in fields}
     data["retryable"]=job.get("retryable",True)
     if job.get("video_id") and not job.get("batch_id") and (
@@ -762,6 +763,7 @@ class BatchRequest(BaseModel):
     format:Literal["mp3","mp4"]="mp3"
     quality:int=0
     rights_confirmed:bool=False
+    branding:Literal["none","bajo-mundo"]="none"
 
 
 class ContactRequest(BaseModel):
@@ -1081,6 +1083,29 @@ def fetch_public_video_info(url:str,opts:dict,fmt:str,quality:int,notify=None)->
     raise ValueError("Could not retrieve public video information.")
 
 
+def apply_batch_watermark(path:Path,duration:float,*,jid:str,audio:bool,
+                          expected_audio_end:float|None=None)->None:
+    """Replace the private source only after a complete, verified branded export."""
+    require_running(jid)
+    budget=min(FILE_LIMIT,shutil.disk_usage(path.parent).free-MIN_FREE_MB*1048576)
+    if budget<=1024:
+        raise StoragePaused("Download completed videos to free space for branding.")
+    temp=path.with_name("bajo-mundo-"+jid+".mp4")
+    if temp==path:
+        raise ValueError("Unexpected watermark output name.")
+    try:
+        change(jid,progress=96,message="Adding Bajo Mundo TV logo…")
+        command=watermark_command(path,bajo_mundo_logo(),temp)
+        run_conversion_ffmpeg(command,temp,duration,jid=jid,byte_limit=budget,
+                              progress_start=96,progress_span=3)
+        verify_complete_media(temp,duration,video=True,audio=audio,
+                              expected_audio_end=expected_audio_end)
+        require_running(jid)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def convert(jid,vid,fmt,quality):
     directory=MEDIA/jid; directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     url=vid if str(vid).startswith("https://") else "https://www.youtube.com/watch?v="+vid
@@ -1088,8 +1113,10 @@ def convert(jid,vid,fmt,quality):
         require_running(jid)
         ensure_disk_space()
         pause_if_low_capacity(jid,BATCH_MP4_WORKSPACE_MB if fmt=="mp4" else MIN_FREE_MB+200)
+        with mutex:
+            branded=fmt=="mp4" and jobs.get(jid,{}).get("branding")=="bajo-mundo"
         change(jid,state="working",progress=3,message="Checking video…",
-               error=None,error_code=None,retryable=True)
+               error=None,error_code=None,retryable=True,brand_applied=False)
         opts={"source_address":"::" if _env("PREFER_IPV6")=="1" else "0.0.0.0","js_runtimes":{"node":{}},"quiet":True,"no_warnings":True,"noplaylist":True,"ignoreerrors":False,
               "cachedir":False,"socket_timeout":20,"retries":2,"fragment_retries":2,
               "skip_unavailable_fragments":False,"keep_fragments":False,"hls_prefer_native":True,
@@ -1111,6 +1138,7 @@ def convert(jid,vid,fmt,quality):
         if duration>CONVERT_DURATION_LIMIT[fmt]+DURATION_PADDING_SECONDS:
             raise ValueError("The maximum "+fmt.upper()+" video length is 180 minutes (3 hours).")
         plan=plan_source(info,directory,FILE_LIMIT,quality=quality,
+                         output_directory=directory if branded else None,
                          reserve_bytes=MIN_FREE_MB*1048576) if fmt=="mp4" else plan_audio_source(
                              info,directory,MAX_CHUNK_UPLOAD_BYTES,FILE_LIMIT,
                              bitrate_kbps=320 if quality==0 else quality,reserve_bytes=MIN_FREE_MB*1048576)
@@ -1198,8 +1226,13 @@ def convert(jid,vid,fmt,quality):
                                    expected_audio_end=expected_audio_end) if fmt=="mp4" and plan.audio_expected else {}
         verify_complete_media(files[0],audio_duration if fmt=="mp3" else duration,
                               video=fmt=="mp4",audio=plan.audio_expected,expected_audio_end=expected_audio_end)
+        if branded:
+            apply_batch_watermark(files[0],duration,jid=jid,audio=plan.audio_expected,
+                                  expected_audio_end=expected_audio_end)
         require_running(jid)
-        change(jid,state="ready",progress=100,message="Ready to download",file=str(files[0]),
+        change(jid,state="ready",progress=100,
+               message="Branded video ready to download" if branded else "Ready to download",
+               brand_applied=branded,file=str(files[0]),
                duration=round(audio_duration if fmt=="mp3" else duration),
                actual_quality=quality_label(files[0],fmt),**audio_meta,ended=time.time())
     except StoragePaused as exc:
@@ -1271,7 +1304,8 @@ def conversion_config():
     return {"max_duration_seconds":10800,"max_upload_bytes":MAX_CHUNK_UPLOAD_BYTES,
             "multipart_upload_bytes":MAX_UPLOAD_BYTES,"chunk_bytes":video_uploads.CHUNK_SIZE,
             "formats":["mp3","mp4"],"upload_extensions":sorted(UPLOAD_EXTENSIONS),
-            "ready_retention":"until_confirmed_save"}
+            "ready_retention":"until_confirmed_save","batch_branding":["none","bajo-mundo"],
+            "max_batch_links":MAX_BATCH_LINKS}
 
 
 @app.post("/api/video-uploads",status_code=201)
@@ -1427,6 +1461,7 @@ def public_batch(batch:dict)->dict:
         available=sum(i["state"]=="ready" for i in items)
         result={"id":batch["id"],"state":batch["state"],"format":batch["format"],
                 "artist_folder":batch.get("artist_folder",""),
+                "branding":batch.get("branding","none"),
                 "quality":batch["quality"],"total":len(batch["job_ids"]),
                 "processed":done,"succeeded":successes,"failed":sum(i["state"]=="error" for i in items),
                 "recheck_failed":sum(can_recheck(jobs[j]) for j in batch["job_ids"] if j in jobs),
@@ -1613,6 +1648,8 @@ def create_batch(payload:BatchRequest,request:Request):
         raise HTTPException(400,"Confirm you have permission to download all videos in this batch.")
     if payload.quality not in QUALITIES[payload.format]:
         raise HTTPException(400,"Choose a supported quality.")
+    if payload.branding!="none" and payload.format!="mp4":
+        raise HTTPException(400,"Bajo Mundo TV video branding requires MP4.")
     # Reject invalid inputs atomically and deduplicate canonical source URLs.
     ids=[]
     for link in payload.links:
@@ -1621,6 +1658,12 @@ def create_batch(payload:BatchRequest,request:Request):
         if vid not in ids: ids.append(vid)
     if len(ids)<2:
         raise HTTPException(400,"Add at least two different videos.")
+    if payload.branding=="bajo-mundo":
+        try:
+            bajo_mundo_logo()
+        except Exception:
+            log.exception("Bajo Mundo TV branding asset is unavailable")
+            raise HTTPException(503,"The Bajo Mundo TV logo is unavailable. No videos were queued.")
     cleanup()
     ensure_disk_space()
     ip=client_key(request)
@@ -1638,12 +1681,13 @@ def create_batch(payload:BatchRequest,request:Request):
                        "title":source_default_title(vid),"video_id":vid,"source_url":vid,
                        "thumbnail":source_thumbnail(vid),
                        "duration":None,"format":payload.format,"quality":payload.quality,
-                       "actual_quality":None,"error":None,"created":now,"batch_id":bid}
+                       "actual_quality":None,"error":None,"created":now,"batch_id":bid,
+                       "branding":payload.branding,"brand_applied":False}
         for jid in jids:save_job(jid,True)
         batches[bid]={"id":bid,"state":"working","created":now,
                       "message":"Preparing batch…","job_ids":jids,
                       "artist_folder":artist_directory(payload.artist_folder),
-                      "format":payload.format,"quality":payload.quality}
+                      "format":payload.format,"quality":payload.quality,"branding":payload.branding}
         STORE.put("batch",bid,batches[bid])
     threading.Thread(target=convert_batch,args=(bid,),daemon=True,
                      name="batch-"+bid[:8]).start()
