@@ -429,6 +429,54 @@ async function overflow(page,label) {
     assert.equal(await publicPage.locator('#authModal').isVisible(),false,'Convert-only also opens without a password');
     assert.ok(requests.slice(publicRequestStart).filter(item=>item.url.startsWith('/api/')).every(item=>item.access===null));
     assert.deepEqual(errors,[],'No browser errors in public or protected flows');
+    // Reproduce the owner's exact 392-link paste on the original studio page.
+    // No real provider download: use an intercepted queue and browser-only
+    // sandbox directory, without a physical drive or production writes.
+    await publicPage.goto(base+"/convert");
+    await visible(publicPage,"brandLinks");
+    const largeLinks=Array.from({length:392},(_,i)=>"https://youtu.be/"+String(i).padStart(11,"0"));
+    await publicPage.locator("#brandLinks").fill(largeLinks.join("\n"));
+    assert.match(await publicPage.locator("#brandBatchSubmit").textContent(),/392 branded videos/);
+    assert.equal(await publicPage.locator("#brandBatchSubmit").isEnabled(),true);
+    await visible(publicPage,"brandBulkNotice");
+    const beforeLarge=submissions.length;
+    await publicPage.locator("#brandBatchSubmit").click();
+    await publicPage.waitForURL("**/clipconvert/?bulk_brand=1#converter");
+    await visible(publicPage,"batchUrls");
+    assert.equal(await publicPage.locator("#batchUrls").inputValue(),largeLinks.join("\n"));
+    assert.equal(await publicPage.locator("#batchBranding").isChecked(),true);
+    assert.equal(await publicPage.locator('[data-format="mp4"]').getAttribute("aria-pressed"),"true");
+    assert.equal(await publicPage.locator("#rightsCheck").isChecked(),false);
+    assert.equal(submissions.length,beforeLarge,"Large batch must not enter the 20-link studio endpoint");
+    await publicPage.reload();
+    await visible(publicPage,"batchUrls");
+    assert.equal(await publicPage.locator("#batchUrls").inputValue(),largeLinks.join("\n"),"Reload preserves the draft");
+    assert.equal(await publicPage.locator("#batchBranding").isChecked(),true);
+    const bigId="d".repeat(32), bigBatch={id:bigId,state:"working",format:"mp4",branding:"bajo-mundo",
+      quality:0,artist_folder:"Alteraotv",total:392,succeeded:0,processed:0,available:0,failed:0,
+      storage_free_mb:2000,workspace_required_mb:1200,items:largeLinks.map((_,i)=>({id:String(i),state:"queued",format:"mp4",branding:"bajo-mundo",title:"Synthetic "+i}))};
+    let bulkRequest=null;
+    await publicPage.route("**/api/batches",async route=>{
+      bulkRequest=route.request().postDataJSON();
+      await route.fulfill({status:202,json:bigBatch});
+    });
+    await publicPage.route("**/api/batches/"+bigId,route=>route.fulfill({json:bigBatch}));
+    await publicPage.evaluate(()=>{window.showDirectoryPicker=async()=>{throw new DOMException("Canceled","AbortError");};});
+    await publicPage.locator("#batchArtist").fill("Alteraotv");
+    await publicPage.locator("#rightsCheck").check();
+    await publicPage.locator("#convertButton").click();
+    await publicPage.locator("#formError").filter({hasText:"No videos were submitted"}).waitFor();
+    assert.equal(bulkRequest,null);
+    await publicPage.evaluate(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory();});
+    await publicPage.locator("#convertButton").click();
+    await visible(publicPage,"batchPanel");
+    assert.deepEqual(bulkRequest.links,largeLinks);
+    assert.equal(bulkRequest.branding,"bajo-mundo");
+    assert.equal(bulkRequest.format,"mp4");
+    assert.equal(bulkRequest.artist_folder,"Alteraotv");
+    assert.equal(await publicPage.evaluate(()=>sessionStorage.getItem("shorts-factory-bulk-brand-draft-v1")),null);
+    assert.equal(submissions.length,beforeLarge);
+    assert.deepEqual(errors,[],"No browser errors in large-batch handoff");
     await publicContext.close();
     fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({result:'PASS',submissions:submissions.length,browser:browser.version(),screenshots:fs.readdirSync(out).filter(x=>x.endsWith('.png')),errors},null,2));
     console.log('PASS: public/protected simple automatic branded and convert-only MP3/MP4 flows, presets, preserved cleanup, candidate/crop/timing/caption review, busy/space upload waits and cancellation, and staged-upload reuse without branding.');

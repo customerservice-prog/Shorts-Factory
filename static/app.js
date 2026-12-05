@@ -1662,10 +1662,11 @@
     }
   }
 
-  function parseBrandLinks(value) {
+  const BULK_BRAND_DRAFT_KEY = "shorts-factory-bulk-brand-draft-v1";
+  function parseBrandLinks(value, limit = 20) {
     const lines = [...new Set(String(value || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
     if (!lines.length) return {urls: [], error: "Paste a YouTube or Facebook video link."};
-    if (lines.length > 20) return {urls: [], error: "Add up to 20 video links at a time."};
+    if (lines.length > limit) return {urls: [], error: "Add up to " + limit + " video links at a time."};
     const hosts = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
       "youtube-nocookie.com", "www.youtube-nocookie.com", "youtu.be", "www.youtu.be",
       "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "fb.watch", "www.fb.watch"]);
@@ -1681,6 +1682,34 @@
       }
     }
     return {urls: [...new Set(urls)], error: ""};
+  }
+
+  async function openBulkBranding(urls) {
+    // A top-level converter page can ask for the external drive through the
+    // browser's directory picker. Do not put hundreds of source URLs in the URL.
+    const status = $("brandBatchStatus");
+    if (brandBatchBusy) return;
+    try {
+      const draft = JSON.stringify({links: urls, created: Date.now()});
+      sessionStorage.setItem(BULK_BRAND_DRAFT_KEY, draft);
+    } catch (_) {
+      status.textContent = "Your browser could not keep the pasted links. Copy your list before opening bulk branding in a new tab.";
+      return;
+    }
+    brandBatchBusy = true;
+    updateBrandBatchButton();
+    status.textContent = "Opening your branded batch with " + urls.length + " video links…";
+    try {
+      // Reuse the existing private studio session. This does not queue media
+      // or assert rights, and the pasted links remain local to this tab.
+      await api("/api/media-session", {method: "POST"});
+      window.location.assign("/clipconvert/?bulk_brand=1#converter");
+    } catch (error) {
+      status.textContent = "Could not open bulk branding: " + error.message + ". Your pasted links are still here.";
+    } finally {
+      brandBatchBusy = false;
+      updateBrandBatchButton();
+    }
   }
 
   function selectedCleanupMode() {
@@ -1726,7 +1755,7 @@
     $("brandBatchDrop").classList.toggle("hidden", fromLink);
     $("brandQuickTitle").textContent = fromLink ? "Your link. Your finished video." : "Brand full videos. Automatically.";
     $("brandQuickDescription").textContent = fromLink ?
-      "Paste your link and press Create finished video. Cleanup, your logo, captions and the follow banner are handled automatically." :
+      "Paste up to 500 links. Up to 20 can use full cleanup, captions and a follow banner; larger batches use the fast Bajo Mundo TV logo and direct folder saving." :
       "Select one video or a batch. Keep the complete footage and original audio, clean old graphics, and add your channel logo, speech captions, and a short follow banner.";
     if (changed) {
       $("brandSettings").open = false;
@@ -1814,12 +1843,13 @@
 
   async function submitBrandLinks() {
     if (brandBatchBusy) return;
-    const parsed = parseBrandLinks($("brandLinks").value);
+    const parsed = parseBrandLinks($("brandLinks").value, 500);
     if (parsed.error) {
       $("brandLinkStatus").textContent = parsed.error;
       $("brandLinks").focus();
       return;
     }
+    if (parsed.urls.length > 20) return openBulkBranding(parsed.urls);
     const settings = brandSettingsSnapshot();
     const keepExistingText = settings.textMode === "existing";
     try { validateBrandSettings(settings, settings.autoCleanup); }
@@ -1938,7 +1968,8 @@
   function updateBrandBatchButton() {
     const b = $("brandBatchSubmit");
     const fromLink = brandSourceMode === "link";
-    const parsed = parseBrandLinks($("brandLinks").value);
+    const parsed = parseBrandLinks($("brandLinks").value, 500);
+    const bulk = fromLink && !parsed.error && parsed.urls.length > 20;
     const textMode = $("brandSubtitleMode").value;
     const textOptions = [...$("brandExistingTextOptions").querySelectorAll("input")];
     const keepsText = textMode === "existing";
@@ -1956,11 +1987,21 @@
     $("brandLinkStatus").textContent = $("brandLinks").value.trim() ?
       (parsed.error || parsed.urls.length + (parsed.urls.length === 1 ? " video link ready." : " video links ready.")) : "Paste a link to get started.";
     $("brandLinks").setAttribute("aria-invalid", String(Boolean($("brandLinks").value.trim() && parsed.error)));
+    $("brandBulkNotice").classList.toggle("hidden", !bulk);
+    $("brandSettings").classList.toggle("hidden", bulk);
+    if (bulk) $("brandSettings").open = false;
+    $("converterBulkMode").disabled = brandBatchBusy;
     b.textContent = brandBatchBusy ? (fromLink ? "Starting your videos…" : "Uploading batch…") : fromLink ?
-      (parsed.urls.length > 1 ? "Create " + parsed.urls.length + " branded videos ↗" : "Create finished video ↗") :
+      (bulk ? "Continue with " + parsed.urls.length + " branded videos ↗" :
+        parsed.urls.length > 1 ? "Create " + parsed.urls.length + " branded videos ↗" : "Create finished video ↗") :
       (brandBatchFiles.length ? "Brand " + brandBatchFiles.length +
         (brandBatchFiles.length === 1 ? " full video ↗" : " full videos ↗") : "Brand full videos ↗");
     updateBrandSettingsSummary();
+    if (bulk) {
+      $("brandAutomaticSummary").textContent = "Bajo Mundo TV · Original logo · Full MP4 · Automatic external-drive saving";
+      $("brandBatchStatus").textContent = brandBatchBusy ?
+        "Opening your branded batch…" : "Choose your drive on the next screen; all " + parsed.urls.length + " links will carry over.";
+    }
   }
   async function submitBrandBatch() {
     if (brandSourceMode === "link") return submitBrandLinks();
@@ -2232,6 +2273,19 @@
     });
     $("converterBrandMode").addEventListener("click",()=>setConverterMode("brand"));
     $("converterOnlyMode").addEventListener("click",()=>setConverterMode("only"));
+    $("converterBulkMode").addEventListener("click", () => {
+      const value = $("brandLinks").value.trim();
+      const parsed = parseBrandLinks(value, 500);
+      if (value && parsed.error) {
+        setConverterMode("brand");
+        setBrandSourceMode("link");
+        $("brandLinkStatus").textContent = parsed.error;
+        $("brandLinks").focus();
+        return;
+      }
+      // Explicit bulk mode is available for even a small 2-link batch.
+      void openBulkBranding(value ? parsed.urls : []);
+    });
     $("saveCancel").addEventListener("click", () => currentDownload?.controller.abort());
     $("saveConfirm").addEventListener("click", confirmNativeDownload);
     $("saveRetry").addEventListener("click", () => {
