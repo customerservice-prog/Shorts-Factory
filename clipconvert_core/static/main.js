@@ -1315,7 +1315,7 @@ function makeBatchRow(item,index){
     :item.state==="downloaded"?"Downloaded · server copy deleted"+(item.brand_applied?" · Bajo Mundo TV branded":"")
     :item.state==="ready"
     ?"Ready · "+(item.actual_quality||"Best available")+(item.audio_codec==="aac"?" · AAC audio verified":"")+(item.brand_applied?" · Bajo Mundo TV branded":"")
-    :item.state==="paused"?"Paused — waiting for server storage to be freed"
+    :item.state==="paused"?(item.message||"Conversion paused")
     :item.auto_retry_pending?"Awaiting automatic retry · "+(item.error_code==="youtube_verification_required"?"YouTube requested sign-in verification.":(item.error||"Temporary source error"))
     :item.state==="error"?"Failed · "+(item.error||"Unknown error")
     :item.state==="working"?(item.message||"Converting")+" · "+(item.progress||0)+"%"
@@ -1352,6 +1352,7 @@ function updateBatchPanel(data){
   updateDownloadModeControls();
   const terminal=["complete","partial","failed","stopped"].includes(data.state);
   const paused=data.state==="paused";
+  const sourceBlocked=paused && data.source_blocked===true;
   const items=Array.isArray(data.items)?data.items:[];
   const progress=items.reduce((sum,item)=>sum+(
     ["ready","downloaded"].includes(item.state)?100:item.state!=="working"?0:Math.max(0,Number(item.progress)||0)),0);
@@ -1363,6 +1364,8 @@ function updateBatchPanel(data){
   const storageBlocked=Number(data.storage_free_mb??99999)<Number(data.workspace_required_mb??1200);
   $("batchStatus").textContent=allBatchDownloadsConfirmed(data)
     ? "All "+data.total+" downloads confirmed"+(data.artist_folder?" · "+data.artist_folder:"")
+    : sourceBlocked
+    ? "Source verification required — batch paused safely"
     : paused
     ? "Storage almost full — batch paused safely"
     : data.state==="stopped"
@@ -1406,7 +1409,7 @@ function updateBatchPanel(data){
     : "No video currently converting")+
       " · "+queued+" still queued. All "+items.length+" source links remain listed in this batch.";
   const readyCount=Number(data.available??data.succeeded)||0;
-  if(paused && readyCount===0 && storageBlocked)findPriorRecovery(data.id);
+  if(paused && !sourceBlocked && readyCount===0 && storageBlocked)findPriorRecovery(data.id);
   else{
     $("batchOlderDownload").hidden=true;
     $("batchOlderOpen").hidden=true;
@@ -1448,7 +1451,10 @@ function updateBatchPanel(data){
   $("batchRetry").disabled=paused && storageBlocked;
   if(paused && storageBlocked)
     $("batchRetry").textContent="Resume after storage is freed";
-  if(paused && readyCount===0)
+  if(sourceBlocked){
+    $("batchRetry").textContent=storageBlocked?"Resume after storage is freed":"↻ Resume when source access is restored";
+    showError("batchError",data.message||"YouTube requires sign-in verification. Source links and completed videos are preserved.");
+  }else if(paused && readyCount===0)
     showError("batchError","This batch has no completed videos to save yet. Open the earlier batch from Conversion History if it holds finished videos, and select its download mode. The current batch can resume when storage is free.");
   else if(paused)
     showError("batchError",downloadMode==="auto"
