@@ -18,6 +18,7 @@
 - In-app progress, clip preview, individual downloads and a ZIP batch export
 - Private access key, automatic cleanup, and persistent job history (with a volume)
 - A dedicated ClipConvert page at `/convert`, with the converter engine running inside the same service at `/clipconvert/`
+- On Multiple links, enable **Brand every video with Bajo Mundo TV** to select MP4 and apply the existing original logo throughout each of up to 500 distinct authorized source videos. Each verified branded export follows the same artist-folder automatic save, confirmed deletion, durable queue, cancellation, storage pause and retry workflow. Plain MP3/MP4 conversion remains unchanged. Branded MP4s require video re-encoding; source access restrictions still apply, and a failed render never becomes an unbranded ready download. The API accepts `branding: "bajo-mundo"` for MP4 batches (default `"none"`).
 - Choose **Convert only · MP3 or MP4** for recordings up to three hours from a supported link or an uploaded file. This path skips studio cleanup, logos, captions and banners. Large files use chunked uploads, up to the configured 8 GB ceiling and available processing space.
 - Confirmed-save cleanup: finished video files are removed only after the browser saves them successfully, or the user explicitly confirms a native download
 

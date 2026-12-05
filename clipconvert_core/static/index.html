@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=optional">
   <link rel="stylesheet" href="/assets/site.css?v=20261203-next1">
-  <script defer src="/assets/main.js?v=20261203-batch-pages-artist-agecheck1"></script>
+  <script defer src="/assets/main.js?v=20261205-bajo-mundo-batch1"></script>
 </head>
 <body class="premium-ui">
   <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div><div class="ambient ambient-c" aria-hidden="true"></div>
@@ -44,7 +44,7 @@
           <h1>Your media. Your format.<br><span class="gradient-text">Made effortless.</span></h1>
           <p class="hero-description">Your videos, the way you want them. Convert authorized media to high-quality MP3 or MP4 in a simple, beautifully fast workflow.</p>
           <div class="converter-card">
-            <div class="card-heading"><div><div class="card-kicker">CONVERT ONLY</div><h2>Save MP3 audio or MP4 video</h2><p class="source-hint" id="conversionDurationHint">Full recordings up to 3 hours. Conversion keeps the original media without adding a channel logo, captions, or cleanup.</p></div><div class="card-trust"><span class="trust-chip"><span aria-hidden="true">ϟ</span> Fast</span><span class="trust-chip"><span aria-hidden="true">✧</span> Best quality</span><span class="trust-chip"><span aria-hidden="true">◇</span> HTTPS</span></div></div>
+            <div class="card-heading"><div><div class="card-kicker">CONVERT ONLY</div><h2>Save MP3 audio or MP4 video</h2><p class="source-hint" id="conversionDurationHint">Full recordings up to 3 hours. Plain conversion keeps the original media. For multiple MP4 links, you can optionally add the Bajo Mundo TV logo.</p></div><div class="card-trust"><span class="trust-chip"><span aria-hidden="true">ϟ</span> Fast</span><span class="trust-chip"><span aria-hidden="true">✧</span> Best quality</span><span class="trust-chip"><span aria-hidden="true">◇</span> HTTPS</span></div></div>
             <form id="convertForm" novalidate>
               <div class="source-tabs" role="group" aria-label="Choose source">
                 <button id="youtubeSourceButton" type="button" class="source-tab active" aria-pressed="true">↗ Single link</button>
@@ -81,6 +81,10 @@
                 </label>
                 <input id="uploadInput" type="file" accept="video/*,audio/*,.m4a,.flac,.mkv,.aac" class="visually-hidden">
                 <p class="source-hint">Large files upload in small resumable parts. Available processing space may limit the source size and output quality. Converted copies are removed after a successful save is confirmed.</p>
+              </div>
+              <div id="batchBrandingArea" hidden>
+                <label class="rights-confirm" for="batchBranding"><input id="batchBranding" type="checkbox"> Brand every video with Bajo Mundo TV</label>
+                <p class="source-hint">Adds the original Bajo Mundo TV logo in the bottom-right corner throughout every MP4. Only finished, verified branded files are saved to your selected folder. No source logos, captions or audio are removed. Branding takes longer than plain conversion.</p>
               </div>
               <div class="format-row"><div><div class="field-label">Output format</div><div class="format-buttons" role="group" aria-label="Output format"><button class="format-option selected" type="button" data-format="mp3" aria-pressed="true"><span class="format-symbol">♫</span> MP3 <span class="option-caption">Audio</span></button><button class="format-option" type="button" data-format="mp4" aria-pressed="false"><span class="format-symbol">▣</span> MP4 <span class="option-caption">Video</span></button></div></div><div class="quality-wrap"><label for="quality" class="field-label">Quality</label><select id="quality" name="quality"><option value="0" selected>★ Best available (Auto)</option><option value="320">320 kbps</option><option value="192">192 kbps</option><option value="128">128 kbps</option></select></div></div>
               <label class="permission-check"><input type="checkbox" id="rightsCheck"><span>I own this content or have permission to download it.</span></label>

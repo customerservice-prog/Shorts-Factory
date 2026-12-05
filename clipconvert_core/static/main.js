@@ -87,6 +87,12 @@ function updateBatchCount(){
   $("batchCount").textContent=unique.size+" / 500 unique video links"+
     (entries.length!==unique.size?" ("+entries.length+" lines)":"");
 }
+function updateBatchBranding(){
+  const area=$("batchBrandingArea"), toggle=$("batchBranding");
+  if(!area||!toggle)return;
+  area.hidden=sourceType!=="batch";
+  if(format!=="mp4")toggle.checked=false;
+}
 function setSource(value){
   sourceType=value;
   $("urlSourceArea").hidden=value!=="youtube";
@@ -100,6 +106,7 @@ function setSource(value){
     $(id).setAttribute("aria-pressed",String(active));
   }
   showError("formError","");
+  updateBatchBranding();
 }
 function setFormat(which){
   format=which;
@@ -112,6 +119,7 @@ function setFormat(which){
     : [[0,"★ Best available (Auto)"],[2160,"2160p / 4K"],[1440,"1440p / 2K"],[1080,"1080p Full HD"],[720,"720p HD"],[360,"360p"]];
   $("quality").innerHTML=choices.map(q=>'<option value="'+q[0]+'">'+q[1]+"</option>").join("");
   $("quality").value="0";
+  updateBatchBranding();
 }
 async function jsonOrError(res){
   let json={};try{json=await res.json();}catch{}
@@ -151,6 +159,7 @@ function conversionWait(milliseconds,signal){
 function conversionBusy(busy){
   for(const id of ["convertButton","youtubeSourceButton","batchSourceButton","fileSourceButton","videoUrl","batchUrls","uploadInput","quality","rightsCheck"])$(id).disabled=busy;
   document.querySelectorAll(".format-option").forEach(button=>button.disabled=busy);
+  if($("batchBranding"))$("batchBranding").disabled=busy;
 }
 function uploadStatus(message){$("uploadProgress").hidden=false;$("uploadProgress").textContent=message;}
 async function uploadForConversion(file,settings,signal){
@@ -1247,9 +1256,9 @@ function makeBatchRow(item,index){
   info.appendChild(title);
   const description=document.createElement("span");
   description.textContent=item.state==="cancelled"?"Stopped · not converted"
-    :item.state==="downloaded"?"Downloaded · server copy deleted"
+    :item.state==="downloaded"?"Downloaded · server copy deleted"+(item.brand_applied?" · Bajo Mundo TV branded":"")
     :item.state==="ready"
-    ?"Ready · "+(item.actual_quality||"Best available")+(item.audio_codec==="aac"?" · AAC audio verified":"")
+    ?"Ready · "+(item.actual_quality||"Best available")+(item.audio_codec==="aac"?" · AAC audio verified":"")+(item.brand_applied?" · Bajo Mundo TV branded":"")
     :item.state==="paused"?"Paused — waiting for server storage to be freed"
     :item.auto_retry_pending?"Awaiting automatic retry · "+(item.error_code==="youtube_verification_required"?"YouTube requested sign-in verification.":(item.error||"Temporary source error"))
     :item.state==="error"?"Failed · "+(item.error||"Unknown error")
@@ -1281,7 +1290,7 @@ function updateBatchPanel(data){
     restoreId=null;void restoreArtistFolder(data);
   }
   $("batchIdentity").textContent="Current batch: "+data.id.slice(0,8)+" · "+data.total+
-    " videos · "+data.format.toUpperCase()+(data.artist_folder?" · "+data.artist_folder:"");
+    " videos · "+data.format.toUpperCase()+(data.branding==="bajo-mundo"?" · Bajo Mundo TV branded":"")+(data.artist_folder?" · "+data.artist_folder:"");
   updateDownloadModeControls();
   const terminal=["complete","partial","failed","stopped"].includes(data.state);
   const paused=data.state==="paused";
@@ -1335,7 +1344,7 @@ function updateBatchPanel(data){
   const queued=items.filter(item=>item.state==="queued").length;
   $("batchProcessingDetail").textContent=(working>=0
     ? "Currently converting #"+(working+1)+" of "+items.length+
-      ": "+(items[working].title||"Video")+" · "+(items[working].progress||0)+"%"
+      ": "+(items[working].title||"Video")+" · "+(items[working].message||"Converting")+" · "+(items[working].progress||0)+"%"
     : "No video currently converting")+
       " · "+queued+" still queued. All "+items.length+" source links remain listed in this batch.";
   const readyCount=Number(data.available??data.succeeded)||0;
@@ -1460,6 +1469,7 @@ function startNextConversion(mode){
     if(Array.from(quality.options).some(o=>o.value===wanted))quality.value=wanted;
   }
   setSource(mode);
+  if($("batchBranding"))$("batchBranding").checked=mode==="batch"&&format==="mp4"&&previous?.branding==="bajo-mundo";
   const input=$(mode==="batch"?"batchArtist":mode==="file"?"uploadInput":"videoUrl");
   input.focus({preventScroll:true});
   input.scrollIntoView({block:"center",behavior:"instant"});
@@ -1523,7 +1533,8 @@ async function submitConversion(e){
       response=await fetch("/api/batches",{method:"POST",
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify({links:enteredBatchLinks(),artist_folder:artist,format,
-          quality:Number($("quality").value),rights_confirmed:true})});
+          quality:Number($("quality").value),rights_confirmed:true,
+          branding:format==="mp4"&&$("batchBranding")?.checked?"bajo-mundo":"none"})});
       const data=await jsonOrError(response);
       activateBatchContext(data.id);
       if(bulkDirectory){
@@ -1644,6 +1655,12 @@ document.addEventListener("DOMContentLoaded",()=>{
   $("convertForm").addEventListener("submit",submitConversion);
   $("youtubeSourceButton").addEventListener("click",()=>setSource("youtube"));
   $("batchSourceButton").addEventListener("click",()=>setSource("batch"));
+  $("batchBranding")?.addEventListener("change",()=>{
+    if($("batchBranding").checked&&format!=="mp4"){
+      setFormat("mp4");
+      $("batchBranding").checked=true;
+    }
+  });
   initOrganizer();
   $("batchArtist").addEventListener("input",showArtistPath);
   $("batchUrls").addEventListener("input",updateBatchCount);
