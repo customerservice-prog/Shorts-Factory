@@ -8,7 +8,7 @@ from unittest.mock import Mock
 class CooldownTest(unittest.TestCase):
     def setUp(self):
         path = Path(__file__).resolve().parents[1]/"clipconvert_core"/"app.py"
-        names = {"auto_retry_eligible","can_recheck","convert_batch","wait_batch_cooldown","queue_delayed_retries","transient_batch_failure"}
+        names = {"auto_retry_eligible","can_recheck","convert_batch","wait_batch_cooldown","queue_delayed_retries","transient_batch_failure","recent_verification_streak"}
         funcs = [n for n in ast.parse(path.read_text(encoding="utf-8")).body
                  if getattr(n,"name",None) in names]
         self.jobs = {i:dict(id=i,video_id=str(i),state="queued") for i in range(500)}
@@ -77,11 +77,38 @@ class CooldownTest(unittest.TestCase):
         self.jobs[1].update(state="downloaded")
         self.assertEqual(run("b"),[])
 
-    def test_repeated_verification_slows_requests(self):
+    def test_repeated_verification_pauses_without_losing_jobs(self):
         self.batch["job_ids"]=list(range(7))
+        self.jobs[0]["state"]="downloaded"
+        calls=[]
         def run(i,*args):
-            self.jobs[i].update(state="error",error_code="youtube_verification_required",retry_count=3)
+            calls.append(i)
+            self.jobs[i].update(state="error",error_code="youtube_verification_required",ended=self.now)
         self.ns["run_queued_conversion"]=run
         self.ns["convert_batch"]("b")
-        self.assertEqual(self.now,1900)
-        self.assertEqual(self.batch["state"],"failed")
+        self.assertEqual(calls,[1,2,3])
+        self.assertEqual(self.now,1000)
+        self.assertEqual(self.batch["state"],"paused")
+        self.assertTrue(self.batch["source_blocked"])
+        self.assertEqual(self.jobs[0]["state"],"downloaded")
+        self.assertEqual([self.jobs[i]["state"] for i in range(4,7)],["paused"]*3)
+        self.assertEqual(self.batch["job_ids"],list(range(7)))
+        self.assertNotIn("cooldown_until",self.batch)
+
+    def test_restart_pauses_existing_challenge_before_another_request(self):
+        self.batch.update(job_ids=list(range(7)),created=800,cooldown_until=1500)
+        for i in range(3):
+            self.jobs[i].update(state="error",error_code="youtube_verification_required",ended=900+i)
+        self.ns["run_queued_conversion"]=Mock()
+        self.ns["convert_batch"]("b")
+        self.ns["run_queued_conversion"].assert_not_called()
+        self.assertTrue(self.batch["source_blocked"])
+        self.assertEqual(self.batch["state"],"paused")
+        self.assertEqual(self.now,1000)
+        self.assertNotIn("cooldown_until",self.batch)
+
+    def test_old_verification_errors_do_not_block_explicit_new_attempt(self):
+        self.batch.update(job_ids=list(range(7)),created=800,source_retry_started_at=1000)
+        for i in range(3):
+            self.jobs[i].update(state="error",error_code="youtube_verification_required",ended=900+i)
+        self.assertFalse(self.ns["recent_verification_streak"](self.batch,list(self.jobs.values())))
