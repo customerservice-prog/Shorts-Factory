@@ -1474,6 +1474,7 @@ def public_batch(batch:dict)->dict:
                 "items":items,"message":batch.get("message",""),
                 "available":available,
                 "waiting_for_queue":bool(batch.get("waiting_for_queue")),
+                "source_blocked":bool(batch.get("source_blocked")),
                 "retry_round":max((int(j.get("retry_count",0)) for j in group
                                    if j["state"] in ("queued","working")),default=0),
                 "cooldown_seconds":max(0,int(batch.get("cooldown_until",0)-time.time())),
@@ -1552,6 +1553,18 @@ def queue_delayed_retries(bid):
         return [(j["id"],j["video_id"]) for j in candidates]
 
 
+def recent_verification_streak(batch, group):
+    """Detect a challenge already observed before a restart without new requests."""
+    cutoff=batch.get("source_retry_started_at",batch.get("created",0))
+    attempted=sorted((j for j in group
+                      if j.get("state") in ("ready","downloaded","error")
+                      and j.get("ended") is not None and j["ended"]>=cutoff),
+                     key=lambda j:j["ended"],reverse=True)
+    return len(attempted)>=3 and all(
+        j.get("state")=="error" and j.get("error_code")=="youtube_verification_required"
+        for j in attempted[:3])
+
+
 def convert_batch(batch_id:str)->None:
     """Process a bounded batch, preserving individual job and failure status."""
     with mutex:
@@ -1566,16 +1579,21 @@ def convert_batch(batch_id:str)->None:
         pairs=[(jid,jobs[jid]["video_id"]) for jid in ids
                if jid in jobs and jobs[jid]["state"] not in ("ready","downloaded","error","cancelled")
                and not jobs[jid].get("cancel_requested")]
+        source_pause=(fmt=="mp4" and not batch.get("stop_requested") and
+                      (batch.get("source_blocked") or recent_verification_streak(
+                          batch,[jobs[jid] for jid in ids if jid in jobs])))
     try:
+        if source_pause:
+            return
         while wait_batch_cooldown(batch_id):
             if fmt=="mp4":
                 # Limit workspace to one 4K file and its AAC conversion at a time.
                 streak=verification_streak=0
                 for jid,vid in pairs:
-                    # Back off sooner if a second group of public requests
-                    # still requires verification. Do not alter authentication.
-                    if verification_streak==6 or streak==3 or (streak>3 and streak%20==0):
-                        if not wait_batch_cooldown(batch_id,600 if verification_streak==6 else 300):
+                    # Preserve cooldowns for transient network failures, but
+                    # pause rather than repeatedly challenge sign-in verification.
+                    if streak==3 or (streak>3 and streak%20==0):
+                        if not wait_batch_cooldown(batch_id,300):
                             break
                     with mutex:
                         if batches.get(batch_id,{}).get("stop_requested"):
@@ -1589,8 +1607,13 @@ def convert_batch(batch_id:str)->None:
                         job=jobs.get(jid,{})
                         streak=streak+1 if transient_batch_failure(job) else 0
                         verification_streak=verification_streak+1 if job.get("error_code")=="youtube_verification_required" else 0
+                        if verification_streak>=3:
+                            source_pause=True
+                            break
                         if jobs.get(jid,{}).get("state")=="paused":
                             break
+                if source_pause:
+                    break
             else:
                 with ThreadPoolExecutor(max_workers=min(2,MAX_ACTIVE),
                                         thread_name_prefix="clip-batch") as executor:
@@ -1611,7 +1634,12 @@ def convert_batch(batch_id:str)->None:
             now=time.time()
             batch=batches.get(batch_id)
             if not batch:return
-            space_pause=(not batch.get("stop_requested") and any(
+            source_pause=bool(source_pause and not batch.get("stop_requested"))
+            if source_pause:
+                batch["source_blocked"]=True
+                batch.pop("cooldown_until",None)
+                batch.pop("waiting_for_queue",None)
+            space_pause=(not source_pause and not batch.get("stop_requested") and any(
                 jobs.get(jid,{}).get("state")=="paused" or
                 (jobs.get(jid,{}).get("state")=="error" and
                  storage_error(jobs[jid].get("error")))
@@ -1620,7 +1648,10 @@ def convert_batch(batch_id:str)->None:
                 item=jobs.get(jid)
                 if not item:
                     continue
-                if space_pause and (item["state"] in ("queued","working","paused") or
+                if source_pause and item["state"] in ("queued","working","paused"):
+                    item.update(state="paused",error=None,progress=0,
+                                message="Waiting for source access to be restored.")
+                elif space_pause and (item["state"] in ("queued","working","paused") or
                                     (item["state"]=="error" and storage_error(item.get("error")))):
                     item.update(state="paused",error=None,progress=0,
                                 message="Waiting for downloaded files to free storage.")
@@ -1632,11 +1663,12 @@ def convert_batch(batch_id:str)->None:
                 save_job(jid,True)
             success=sum(jobs[jid]["state"] in ("ready","downloaded") for jid in ids if jid in jobs)
             batch["state"]=("stopped" if batch.get("stop_requested") else
-                            "paused" if space_pause else
+                            "paused" if source_pause or space_pause else
                             "complete" if success==len(ids) else "partial" if success else "failed")
             batch["ended"]=now
             batch["message"]=("Stopped by user; completed videos remain downloadable"
                               if batch.get("stop_requested") else
+                              "YouTube requires sign-in verification. Batch paused; all source links and completed videos are preserved." if source_pause else
                               "Storage nearly full. Download completed videos to resume automatically."
                               if space_pause else f"{success} of {len(ids)} videos converted")
             STORE.put("batch",batch_id,batch)
@@ -1818,7 +1850,9 @@ def requeue_batch_items(bid, *, recover_stopped, recheck=False):
             item=jobs.get(jid)
             if not item:
                 continue
-            stopped=recover_stopped and item["state"]=="cancelled"
+            stopped=recover_stopped and (item["state"]=="cancelled" or (
+                b.get("source_blocked") and item["state"]=="error" and
+                item.get("error_code")=="youtube_verification_required"))
             retry=(item["state"]=="error" and item.get("retryable",True)
                    and int(item.get("retry_count",0))<2)
             if recheck:
@@ -1838,6 +1872,8 @@ def requeue_batch_items(bid, *, recover_stopped, recheck=False):
             item.update(state="queued",progress=0,error=None,error_code=None,retryable=True,ended=None,
                         cancel_requested=False,retry_count=attempts,message="Conversion queued…")
             save_job(item["id"],True)
+        if b.pop("source_blocked",False):
+            b["source_retry_started_at"]=time.time()
         b.update(state="working",stop_requested=False,ended=None,
                  message="Resuming unfinished videos…" if recover_stopped else "Retrying failed videos…")
         STORE.put("batch",bid,b)
@@ -1855,7 +1891,8 @@ def resume_batch_if_space(bid):
     """
     with mutex:
         batch=batches.get(bid)
-        if not batch or batch.get("stop_requested") or batch["state"] not in ("paused","partial","failed"):
+        if (not batch or batch.get("stop_requested") or batch.get("source_blocked")
+                or batch["state"] not in ("paused","partial","failed")):
             return False
         candidates=[jobs[jid] for jid in batch["job_ids"] if jid in jobs and (
             jobs[jid]["state"]=="paused" or
@@ -1880,7 +1917,8 @@ def resume_waiting_batch():
     """Restart one paused batch when storage is free, avoiding a burst of 4K jobs."""
     with mutex:
         candidates=sorted((batch for batch in batches.values()
-                           if batch.get("state")=="paused" and not batch.get("stop_requested")),
+                           if batch.get("state")=="paused" and not batch.get("stop_requested")
+                           and not batch.get("source_blocked")),
                           key=lambda batch:batch.get("created",0))
         ids=[batch["id"] for batch in candidates]
     for bid in ids:
@@ -1897,6 +1935,30 @@ def resume_paused_batch(bid:str):
             raise HTTPException(404,"This batch has expired.")
         if batch.get("stop_requested"):
             raise HTTPException(409,"This batch was stopped by the user.")
+        if batch.get("source_blocked") and batch["state"]=="paused":
+            if free_storage_mb()<BATCH_MP4_WORKSPACE_MB:
+                raise HTTPException(409,"Download ready videos to free storage before resuming.")
+            candidates=[jobs[jid] for jid in batch["job_ids"] if jid in jobs and (
+                jobs[jid]["state"]=="paused" or
+                (jobs[jid]["state"]=="error" and
+                 jobs[jid].get("error_code")=="youtube_verification_required"))]
+            waiting=sum(j["state"] in ("queued","working","receiving") for j in jobs.values())
+            if waiting+len(candidates)>MAX_QUEUE_JOBS:
+                raise HTTPException(503,"The conversion queue is full.")
+            if not candidates:
+                raise HTTPException(409,"No unfinished source-blocked videos remain.")
+            for job in candidates:
+                job.update(state="queued",progress=0,error=None,error_code=None,
+                           retryable=True,cancel_requested=False,ended=None,
+                           message="Waiting in batch…")
+                save_job(job["id"],True)
+            batch.pop("source_blocked",None)
+            batch.pop("cooldown_until",None)
+            batch.update(state="working",source_retry_started_at=time.time(),ended=None,
+                         message="Checking source access…")
+            STORE.put("batch",bid,batch)
+            threading.Thread(target=convert_batch,args=(bid,),daemon=True).start()
+            return public_batch(batch)
     resumed=resume_batch_if_space(bid)
     with mutex:
         batch=batches[bid]
