@@ -476,7 +476,28 @@ async function overflow(page,label) {
     assert.equal(bulkRequest.artist_folder,"Alteraotv");
     assert.equal(await publicPage.evaluate(()=>sessionStorage.getItem("shorts-factory-bulk-brand-draft-v1")),null);
     assert.equal(submissions.length,beforeLarge);
-    assert.deepEqual(errors,[],"No browser errors in large-batch handoff");
+    assert.equal(new URL(publicPage.url()).searchParams.get("batch"),bigId,"Accepted batches have a direct recovery URL");
+    let duplicateSubmissions=0;
+    await publicPage.route("**/api/batches",async route=>{
+      duplicateSubmissions++;
+      await route.fulfill({status:400,json:{detail:"A reload must not submit a new batch"}});
+    });
+    // Lose only the tab session marker, as can happen after a browser reload.
+    // The original batch must still reopen using its URL.
+    await publicPage.evaluate(()=>sessionStorage.clear());
+    await publicPage.reload();
+    await visible(publicPage,"batchPanel");
+    await publicPage.locator("#batchIdentity").filter({hasText:"392 videos"}).waitFor();
+    assert.equal(duplicateSubmissions,0);
+    // An older bookmarked branded landing page has no batch parameter.
+    // Recover the newest still-running branded batch in local history.
+    await publicPage.evaluate(()=>sessionStorage.clear());
+    await publicPage.goto(base+"/clipconvert/?bulk_brand=1");
+    await visible(publicPage,"batchPanel");
+    await publicPage.locator("#batchIdentity").filter({hasText:"392 videos"}).waitFor();
+    assert.equal(new URL(publicPage.url()).searchParams.get("batch"),bigId);
+    assert.equal(duplicateSubmissions,0);
+    assert.deepEqual(errors,[],"No browser errors in large-batch handoff or recovery");
     await publicContext.close();
     fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({result:'PASS',submissions:submissions.length,browser:browser.version(),screenshots:fs.readdirSync(out).filter(x=>x.endsWith('.png')),errors},null,2));
     console.log('PASS: public/protected simple automatic branded and convert-only MP3/MP4 flows, presets, preserved cleanup, candidate/crop/timing/caption review, busy/space upload waits and cancellation, and staged-upload reuse without branding.');

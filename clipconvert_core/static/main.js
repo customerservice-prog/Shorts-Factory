@@ -449,15 +449,31 @@ function rememberConversion(type,id){
   try{localStorage.setItem(HISTORY_KEY,JSON.stringify(old.slice(0,35)));}catch{}
   refreshHistory();
 }
+function setBatchAddress(id){
+  // Reopening a batch is independent of the browser's directory permission.
+  // The URL stores only the opaque batch id, never source links or file paths.
+  try{
+    const url=new URL(window.location.href);
+    if(id){
+      if(!/^[a-f0-9]{32}$/.test(id))return;
+      url.searchParams.set("batch",id);
+      url.searchParams.delete("job");
+      url.searchParams.delete("url");
+    }else url.searchParams.delete("batch");
+    window.history.replaceState(window.history.state,"",url.href);
+  }catch{} // Browser history may be unavailable; conversion history is retained.
+}
 async function openSavedConversion(type,id){
   $("batchNext").hidden=$("jobNext").hidden=true;
   if(pollTimer)clearTimeout(pollTimer);
   if(batchTimer)clearTimeout(batchTimer);
   $("convertForm").hidden=true;
   if(type==="batch"){
+    setBatchAddress(id);
     $("jobPanel").hidden=true;$("batchPanel").hidden=false;
     activateBatchContext(id);restoreId=id;pollBatch(id);
   }else{
+    setBatchAddress(null);
     suspendAutoSaveForNavigation();
     $("batchPanel").hidden=true;$("jobPanel").hidden=false;
     activeJobId=id;poll(id);
@@ -498,6 +514,18 @@ async function refreshHistory(){
     return card;
   });
   $("historyList").replaceChildren(...cards);
+  return results;
+}
+function restoreRecentBrandedBatch(results){
+  // On the branded landing page, recover an unfinished batch from this
+  // browser's history if its session marker was lost. Never queue new work.
+  if(activeBatchId||activeJobId||$("convertForm").hidden||$("convertButton").disabled||
+     readBulkBrandDraft()||enteredBatchLinks().length||$("batchArtist").value.trim()||
+     $("videoUrl").value.trim()||$("uploadInput").files?.length||$("rightsCheck").checked)return;
+  const candidate=(results||[]).find(entry=>entry.type==="batch"&&
+    /^[a-f0-9]{32}$/.test(entry.id||"")&&entry.data?.branding==="bajo-mundo"&&
+    (["working","paused","stopping"].includes(entry.data.state)||Number(entry.data.available)>0));
+  if(candidate)void openSavedConversion("batch",candidate.id);
 }
 
 let autoSaveDirectory=null;
@@ -1479,6 +1507,7 @@ function startNextConversion(mode){
     return;
   }
   const previous=batch?lastBatchData:lastJobData;
+  setBatchAddress(null);
   suspendAutoSaveForNavigation();
   clearTimeout(batchTimer);clearTimeout(pollTimer);
   activeBatchId=activeJobId=null;
@@ -1569,6 +1598,7 @@ async function submitConversion(e){
           branding:format==="mp4"&&$("batchBranding")?.checked?"bajo-mundo":"none"})});
       const data=await jsonOrError(response);
       if(new URLSearchParams(location.search).get("bulk_brand")==="1")clearBulkBrandDraft();
+      setBatchAddress(data.id);
       activateBatchContext(data.id);
       if(bulkDirectory){
         // The new batch is now active; bind the selected drive to this batch
@@ -1766,7 +1796,7 @@ document.addEventListener("DOMContentLoaded",()=>{
     try{localStorage.removeItem(HISTORY_KEY)}catch{}
     $("historySection").hidden=true;$("historyList").replaceChildren();
   });
-  refreshHistory();
+  const startupHistory=refreshHistory();
   $("batchPasteButton").addEventListener("click",async()=>{
     try{
       const text=await navigator.clipboard.readText();
@@ -1812,12 +1842,17 @@ document.addEventListener("DOMContentLoaded",()=>{
     // in this tab until a new batch is accepted, so no links are lost.
   }
   if(params.has("url"))$("videoUrl").value=params.get("url");
-  const linkedJob=params.get("job");
-  if(path==="/" && /^[a-f0-9]{32}$/.test(linkedJob||"")){
+  const linkedJob=params.get("job"),linkedBatch=params.get("batch");
+  if(path==="/" && /^[a-f0-9]{32}$/.test(linkedBatch||"")){
+    if(!historyEntries().some(e=>e.type==="batch"&&e.id===linkedBatch))rememberConversion("batch",linkedBatch);
+    void openSavedConversion("batch",linkedBatch);
+  }else if(path==="/" && /^[a-f0-9]{32}$/.test(linkedJob||"")){
     rememberConversion("job",linkedJob);
     void openSavedConversion("job",linkedJob);
   }else if(path==="/" && !params.has("url") && autoSession() &&
            historyEntries().some(e=>e.type==="batch"&&e.id===autoSession())){
     void openSavedConversion("batch",autoSession());
+  }else if(path==="/" && params.get("bulk_brand")==="1" && !readBulkBrandDraft()){
+    void startupHistory.then(restoreRecentBrandedBatch).catch(()=>{});
   }
 });
