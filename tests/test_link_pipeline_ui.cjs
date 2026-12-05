@@ -43,10 +43,11 @@ function harness({clock} = {}) {
   const context = {
     document: {getElementById: get, createElement: element, querySelectorAll: () => [], body}, URL, FormData, Headers, console,
     setTimeout: () => 0, clearTimeout() {}, AbortController, DOMException,
+    sessionStorage: {setItem(key,value){context.draft={key,value};}},
     Date: clock ? class extends Date { static now() { return clock.now; } } : Date,
     window: {
       StudioWorkflow: require("../static/workflow.js"),
-      location: {pathname: "/convert", origin: "https://studio.example"},
+      location: {pathname: "/convert", origin: "https://studio.example", assign(path){context.destination=path;}},
       history: {pushState() {}}, scrollTo() {},
     }
   };
@@ -91,7 +92,7 @@ function harness({clock} = {}) {
   for (const id of ["brandFollowBanner", "autoCleanup", "removeOldLogos"])
     get(id).checked = true;
   context.pipeline.setState({profiles: [{id: "bajo-mundo", name: "Bajo Mundo TV"}]});
-  return {api: context.pipeline, get, body};
+  return {api: context.pipeline, get, body, context};
 }
 
 function asObject(form) { return Object.fromEntries(form.entries()); }
@@ -114,6 +115,27 @@ function job(id = "link-job") {
       Array.from({length: 21}, (_, i) => "https://youtu.be/abcdefghij" + i).join("\n")]) {
       assert.ok(api.parseBrandLinks(input).error, "Reject unsupported or oversized link input");
     }
+  }
+  {
+    const {api,get,context}=harness(), calls=[];
+    api.setBrandSourceMode("link");
+    const links=Array.from({length:392},(_,i)=>"https://youtu.be/"+String(i).padStart(11,"0"));
+    get("brandLinks").value=links.join("\n");
+    api.updateBrandBatchButton();
+    assert.equal(get("brandBatchSubmit").disabled,false);
+    assert.match(get("brandBatchSubmit").textContent,/392 branded videos/);
+    assert.equal(get("brandSettings").classList.contains("hidden"),true);
+    assert.equal(get("brandBulkNotice").classList.contains("hidden"),false);
+    api.setApi(async(path)=>{calls.push(path);return response({ok:true});});
+    await api.submitBrandLinks();
+    assert.deepEqual(calls,["/api/media-session"],"No media job is submitted before selecting a drive and confirming rights");
+    assert.equal(context.destination,"/clipconvert/?bulk_brand=1#converter");
+    assert.equal(context.draft.key,"shorts-factory-bulk-brand-draft-v1");
+    assert.deepEqual(JSON.parse(context.draft.value).links,links);
+    get("brandLinks").value=Array.from({length:501},(_,i)=>"https://youtu.be/"+String(i).padStart(11,"0")).join("\n");
+    api.updateBrandBatchButton();
+    assert.equal(get("brandBatchSubmit").disabled,true);
+    assert.match(get("brandLinkStatus").textContent,/500/);
   }
   {
     const {api, get} = harness();

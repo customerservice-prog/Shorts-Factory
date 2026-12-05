@@ -7,7 +7,7 @@
   <title>Shorts Factory — AI Clip Studio</title>
   <meta name="description" content="Turn long videos into captioned, branded, vertical Shorts with a private editing studio.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=21">
+  <link rel="stylesheet" href="/style.css?v=22">
 </head>
 <body>
   <div class="app-shell">
@@ -191,11 +191,12 @@
           <div class="brand-quick-grid">
             <div>
               <div id="brandLinkSource" class="brand-link-source hidden">
-                <label for="brandLinks">Paste your video link</label>
-                <textarea id="brandLinks" rows="2" placeholder="Paste a YouTube or Facebook video link" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="brandLinkHint brandLinkStatus"></textarea>
-                <p id="brandLinkHint">YouTube or Facebook · Videos up to 1 hour · Add multiple links on separate lines</p>
+                <label for="brandLinks">Paste your video links · up to 500</label>
+                <textarea id="brandLinks" rows="5" placeholder="Paste YouTube or Facebook links, one per line" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="brandLinkHint brandLinkStatus"></textarea>
+                <p id="brandLinkHint">YouTube or Facebook · One link per line · Full edits: Videos up to 1 hour (1–20 links) · Fast branded MP4: 2–500 links</p>
                 <p id="brandLinkStatus" class="brand-link-status" role="status">Paste a link to get started.</p>
                 <p id="brandAutomaticSummary" class="automatic-style-note">Automatic cleanup · Your channel logo · Captions · Follow banner</p>
+                <p id="brandBulkNotice" class="automatic-style-note hidden">Large-batch mode adds the original Bajo Mundo TV logo throughout every full MP4 and saves directly to a selected folder. It preserves source audio, graphics and captions without additional cleanup, generated captions or a follow banner. Your pasted links carry over automatically.</p>
               </div>
               <div class="brand-file-drop" id="brandBatchDrop" role="button" tabindex="0" aria-label="Choose one or more entire videos">
                 <input id="brandBatchFiles" type="file" accept=".mp4,.mov,.webm,.mkv,.m4v,video/*" multiple hidden>
@@ -416,7 +417,8 @@
       <div class="page-content converter-page hidden" id="pageConvert">
         <div class="converter-heading"><div><div class="eyebrow">CLIPCONVERT · YOUR VIDEO TOOLS</div><h1 id="converterTitle">Paste a link.<br><span>Get your branded video.</span></h1><p id="converterDescription">Paste your link. We handle cleanup, your logo and captions. Download the finished video.</p></div><a class="converter-back" id="converterBack" href="/">Upload from your device ↗</a></div>
         <div class="converter-mode-choice" role="group" aria-label="Choose conversion workflow">
-          <button id="converterBrandMode" type="button" class="active" aria-pressed="true"><strong>Convert + brand</strong><span>Cleanup, your logo, captions and follow banner</span></button>
+          <button id="converterBrandMode" type="button" class="active" aria-pressed="true"><strong>Convert + brand</strong><span>Full edits · 1–20 links · larger batches transfer automatically</span></button>
+          <button id="converterBulkMode" type="button"><strong>Bulk brand · up to 500 links</strong><span>Bajo Mundo TV logo on every MP4 · save to your drive</span></button>
           <button id="converterOnlyMode" type="button" aria-pressed="false"><strong>Convert only · MP3 or MP4</strong><span>Full recordings up to 3 hours · save audio or video</span></button>
         </div>
         <div id="converterPipelineMount"></div>
@@ -439,6 +441,6 @@
   <div class="toast hidden" id="toast" role="status"></div>
   <script src="/safe-download.js?v=1" defer></script>
   <script src="/workflow.js?v=2" defer></script>
-  <script src="/app.js?v=21" defer></script>
+  <script src="/app.js?v=22" defer></script>
 </body>
 </html>

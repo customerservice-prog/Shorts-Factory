@@ -78,6 +78,31 @@ let format="mp3",pollTimer=null,batchTimer=null,sourceType="youtube";
 let converterConfig=null,converterConfigRequest=null,uploadController=null;
 let jobPollErrors=0,batchPollErrors=0;
 const APP_BASE=document.documentElement.dataset.basePath||"";
+const BULK_BRAND_DRAFT_KEY="shorts-factory-bulk-brand-draft-v1";
+function readBulkBrandDraft(){
+  try{
+    const draft=JSON.parse(sessionStorage.getItem(BULK_BRAND_DRAFT_KEY)||"null");
+    if(!draft||!Array.isArray(draft.links)||draft.links.length>500||
+       !draft.links.every(link=>typeof link==="string"&&link.length<=2048)||
+       !Number.isFinite(draft.created)||Date.now()-draft.created>86400000)return null;
+    return draft;
+  }catch{return null;}
+}
+function clearBulkBrandDraft(){
+  try{sessionStorage.removeItem(BULK_BRAND_DRAFT_KEY);}catch{}
+}
+function applyBulkBrandDraft(force=false){
+  const draft=readBulkBrandDraft();
+  if(!force&&!draft)return false;
+  setSource("batch");
+  setFormat("mp4");
+  $("batchBranding").checked=true;
+  if(draft)$("batchUrls").value=draft.links.join("\n");
+  updateBatchCount();
+  showArtistPath();
+  updateBatchBranding();
+  return true;
+}
 function enteredBatchLinks(){
   return $("batchUrls").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
 }
@@ -92,6 +117,9 @@ function updateBatchBranding(){
   if(!area||!toggle)return;
   area.hidden=sourceType!=="batch";
   if(format!=="mp4")toggle.checked=false;
+  const branded=sourceType==="batch"&&format==="mp4"&&toggle.checked;
+  if($("converterCardTitle"))$("converterCardTitle").textContent=branded?"Bulk brand with Bajo Mundo TV":"Save MP3 audio or MP4 video";
+  if($("converterCardKicker"))$("converterCardKicker").textContent=branded?"BRANDED BATCH · UP TO 500":"CONVERT YOUR MEDIA";
 }
 function setSource(value){
   sourceType=value;
@@ -144,7 +172,7 @@ async function loadConverterConfig(){
     converterConfig=data;
     $("uploadSizeLimit").textContent="Up to "+conversionBytes(data.max_upload_bytes)+" per file, subject to available processing space";
     const minutes=Math.floor(data.max_duration_seconds/60),duration=minutes%60===0?minutes/60+" hours":minutes+" minutes";
-    $("conversionDurationHint").textContent="Full recordings up to "+duration+". Conversion keeps the original media without adding a channel logo, captions, or cleanup.";
+    $("conversionDurationHint").textContent="Full recordings up to "+duration+". Plain conversion keeps the original media; multiple MP4 links can optionally receive the Bajo Mundo TV logo.";
     return data;
   })();
   try{return await converterConfigRequest;}finally{converterConfigRequest=null;}
@@ -1291,6 +1319,8 @@ function updateBatchPanel(data){
   }
   $("batchIdentity").textContent="Current batch: "+data.id.slice(0,8)+" · "+data.total+
     " videos · "+data.format.toUpperCase()+(data.branding==="bajo-mundo"?" · Bajo Mundo TV branded":"")+(data.artist_folder?" · "+data.artist_folder:"");
+  const pendingDraft=new URLSearchParams(location.search).get("bulk_brand")==="1"?readBulkBrandDraft():null;
+  if(pendingDraft?.links.length)$("batchIdentity").textContent+=" · "+pendingDraft.links.length+" new links saved for Next batch";
   updateDownloadModeControls();
   const terminal=["complete","partial","failed","stopped"].includes(data.state);
   const paused=data.state==="paused";
@@ -1470,6 +1500,8 @@ function startNextConversion(mode){
   }
   setSource(mode);
   if($("batchBranding"))$("batchBranding").checked=mode==="batch"&&format==="mp4"&&previous?.branding==="bajo-mundo";
+  if(mode==="batch"&&new URLSearchParams(location.search).get("bulk_brand")==="1")applyBulkBrandDraft();
+  updateBatchBranding();
   const input=$(mode==="batch"?"batchArtist":mode==="file"?"uploadInput":"videoUrl");
   input.focus({preventScroll:true});
   input.scrollIntoView({block:"center",behavior:"instant"});
@@ -1536,6 +1568,7 @@ async function submitConversion(e){
           quality:Number($("quality").value),rights_confirmed:true,
           branding:format==="mp4"&&$("batchBranding")?.checked?"bajo-mundo":"none"})});
       const data=await jsonOrError(response);
+      if(new URLSearchParams(location.search).get("bulk_brand")==="1")clearBulkBrandDraft();
       activateBatchContext(data.id);
       if(bulkDirectory){
         // The new batch is now active; bind the selected drive to this batch
@@ -1660,6 +1693,7 @@ document.addEventListener("DOMContentLoaded",()=>{
       setFormat("mp4");
       $("batchBranding").checked=true;
     }
+    updateBatchBranding();
   });
   initOrganizer();
   $("batchArtist").addEventListener("input",showArtistPath);
@@ -1772,6 +1806,11 @@ document.addEventListener("DOMContentLoaded",()=>{
     reportHeight();
   }
   if(params.get("format")==="mp4")setFormat("mp4");
+  if(params.get("bulk_brand")==="1"&&path==="/"){
+    applyBulkBrandDraft(true);
+    // Existing automatic batches still resume below. The new draft remains
+    // in this tab until a new batch is accepted, so no links are lost.
+  }
   if(params.has("url"))$("videoUrl").value=params.get("url");
   const linkedJob=params.get("job");
   if(path==="/" && /^[a-f0-9]{32}$/.test(linkedJob||"")){
