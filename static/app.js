@@ -1675,7 +1675,7 @@
       try {
         const url = new URL(/^https?:\/\//i.test(lines[index]) ? lines[index] : "https://" + lines[index]);
         if (!["https:", "http:"].includes(url.protocol) || !hosts.has(url.hostname.toLowerCase()) ||
-            url.username || url.password || url.port) throw new Error("unsupported");
+            url.username || url.password || url.port || url.href.length > 2048) throw new Error("unsupported");
         urls.push(url.href);
       } catch (_) {
         return {urls: [], error: "Line " + (index + 1) + ": enter a YouTube or Facebook video link."};
@@ -1699,16 +1699,18 @@
     brandBatchBusy = true;
     updateBrandBatchButton();
     status.textContent = "Opening your branded batch with " + urls.length + " video links…";
+    let failure = "";
     try {
       // Reuse the existing private studio session. This does not queue media
       // or assert rights, and the pasted links remain local to this tab.
       await api("/api/media-session", {method: "POST"});
       window.location.assign("/clipconvert/?bulk_brand=1#converter");
     } catch (error) {
-      status.textContent = "Could not open bulk branding: " + error.message + ". Your pasted links are still here.";
+      failure = "Could not open bulk branding: " + error.message + ". Your pasted links are still here.";
     } finally {
       brandBatchBusy = false;
       updateBrandBatchButton();
+      if (failure) status.textContent = failure;
     }
   }
 

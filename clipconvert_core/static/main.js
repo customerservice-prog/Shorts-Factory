@@ -1319,6 +1319,8 @@ function updateBatchPanel(data){
   }
   $("batchIdentity").textContent="Current batch: "+data.id.slice(0,8)+" · "+data.total+
     " videos · "+data.format.toUpperCase()+(data.branding==="bajo-mundo"?" · Bajo Mundo TV branded":"")+(data.artist_folder?" · "+data.artist_folder:"");
+  const pendingDraft=new URLSearchParams(location.search).get("bulk_brand")==="1"?readBulkBrandDraft():null;
+  if(pendingDraft?.links.length)$("batchIdentity").textContent+=" · "+pendingDraft.links.length+" new links saved for Next batch";
   updateDownloadModeControls();
   const terminal=["complete","partial","failed","stopped"].includes(data.state);
   const paused=data.state==="paused";
